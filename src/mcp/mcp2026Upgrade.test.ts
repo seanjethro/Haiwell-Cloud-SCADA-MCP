@@ -78,15 +78,48 @@ test('MCP 2026-07-28: per-request _meta negotiation vs legacy 2025-03-26 compati
     { jsonrpc: '2.0', id: 1, result: { tools: [] } },
     '2026-07-28'
   );
-  assert.equal((decorated.result as Record<string, unknown>).resultType, 'complete');
+  const decoratedResult = decorated.result as Record<string, unknown>;
+  assert.equal(decoratedResult.resultType, 'complete');
+  assert.equal(decoratedResult.cacheScope, 'public');
+  assert.equal(decoratedResult.ttlMs, 3_600_000);
   assert.equal(
-    ((decorated.result as Record<string, unknown>)._meta as Record<string, { version: string }>)[
+    (decoratedResult._meta as Record<string, { version: string }>)[
       MCP_META_SERVER_INFO
     ].version,
     SERVER_VERSION
   );
 
-  // Legacy 2025-03-26 response must remain untouched without resultType
+  // Other MCP 2026-07-28 CacheableResult shapes: static public vs dynamic private, explicit override, non-cacheable untouched
+  for (const staticPayload of [{ prompts: [] }, { resourceTemplates: [] }]) {
+    const res = decorate2026JsonRpcResponse(
+      { jsonrpc: '2.0', id: 3, result: staticPayload },
+      '2026-07-28'
+    ).result as Record<string, unknown>;
+    assert.equal(res.cacheScope, 'public');
+    assert.equal(res.ttlMs, 3_600_000);
+  }
+  for (const dynamicPayload of [{ resources: [] }, { contents: [] }]) {
+    const res = decorate2026JsonRpcResponse(
+      { jsonrpc: '2.0', id: 4, result: dynamicPayload },
+      '2026-07-28'
+    ).result as Record<string, unknown>;
+    assert.equal(res.cacheScope, 'private');
+    assert.equal(res.ttlMs, 0);
+  }
+  const overridden = decorate2026JsonRpcResponse(
+    { jsonrpc: '2.0', id: 5, result: { tools: [], cacheScope: 'private', ttlMs: 60_000 } },
+    '2026-07-28'
+  ).result as Record<string, unknown>;
+  assert.equal(overridden.cacheScope, 'private');
+  assert.equal(overridden.ttlMs, 60_000);
+  const nonCacheable = decorate2026JsonRpcResponse(
+    { jsonrpc: '2.0', id: 6, result: { content: [{ type: 'text', text: 'ok' }] } },
+    '2026-07-28'
+  ).result as Record<string, unknown>;
+  assert.equal('cacheScope' in nonCacheable, false);
+  assert.equal('ttlMs' in nonCacheable, false);
+
+  // Legacy 2025-03-26 response must remain untouched without resultType or cache fields
   const ctxLegacy = extractMcpRequestContext(
     { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
     '2025-03-26'
@@ -97,7 +130,10 @@ test('MCP 2026-07-28: per-request _meta negotiation vs legacy 2025-03-26 compati
     { jsonrpc: '2.0', id: 2, result: { tools: [] } },
     '2025-03-26'
   );
-  assert.equal('resultType' in (undecorated.result as Record<string, unknown>), false);
+  const undecoratedResult = undecorated.result as Record<string, unknown>;
+  assert.equal('resultType' in undecoratedResult, false);
+  assert.equal('cacheScope' in undecoratedResult, false);
+  assert.equal('ttlMs' in undecoratedResult, false);
 });
 
 test('MCP 2026-07-28 MRTR Form Elicitation: uses real haiwell_call `args`, avoids false triggers, and never collects secrets', () => {
@@ -363,9 +399,17 @@ test('Live HTTP 2026-07-28 End-to-End: stateless tools/list, MRTR form round-tri
     assert.equal(listRes.status, 200);
     assert.equal(listRes.headers.get('mcp-protocol-version'), '2026-07-28');
     const listBody = (await listRes.json()) as {
-      result: { resultType: string; tools: Array<{ name: string }>; _meta: Record<string, { version: string }> };
+      result: {
+        resultType: string;
+        cacheScope: string;
+        ttlMs: number;
+        tools: Array<{ name: string }>;
+        _meta: Record<string, { version: string }>;
+      };
     };
     assert.equal(listBody.result.resultType, 'complete');
+    assert.equal(listBody.result.cacheScope, 'public');
+    assert.equal(listBody.result.ttlMs, 3_600_000);
     assert.equal(listBody.result._meta[MCP_META_SERVER_INFO].version, SERVER_VERSION);
     assert.equal(listBody.result.tools.length, 3);
 
@@ -544,6 +588,8 @@ test('Portable Agent Skills & Standalone .mcpb Desktop Bundle run cleanly withou
     assert.equal(discoverParsed.result.resultType, 'complete');
     assert.deepEqual(discoverParsed.result.supportedVersions, [...MCP_SUPPORTED_VERSIONS]);
     assert.equal(listParsed.result.resultType, 'complete');
+    assert.equal(listParsed.result.cacheScope, 'public');
+    assert.equal(listParsed.result.ttlMs, 3_600_000);
     assert.equal(listParsed.result.tools.length, 3);
     assert.match(
       stderr,

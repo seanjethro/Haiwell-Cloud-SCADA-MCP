@@ -142,6 +142,25 @@ export function buildServerInfoMeta() {
   };
 }
 
+const DEFAULT_STATIC_CACHE_TTL_MS = 3_600_000;
+
+function getDefaultCacheMetadata(
+  result: Record<string, unknown>
+): { ttlMs: number; cacheScope: 'public' | 'private' } | null {
+  if (
+    Array.isArray(result.tools) ||
+    Array.isArray(result.prompts) ||
+    Array.isArray(result.resourceTemplates) ||
+    Array.isArray(result.supportedVersions)
+  ) {
+    return { ttlMs: DEFAULT_STATIC_CACHE_TTL_MS, cacheScope: 'public' };
+  }
+  if (Array.isArray(result.resources) || Array.isArray(result.contents)) {
+    return { ttlMs: 0, cacheScope: 'private' };
+  }
+  return null;
+}
+
 export function buildServerDiscoverResult(profile: ToolProfile, instructions: string) {
   return {
     resultType: 'complete' as const,
@@ -162,7 +181,7 @@ export function buildServerDiscoverResult(profile: ToolProfile, instructions: st
       'io.haiwell/executionModes': getExecutionModeCounts(HAIWELL_TOOLS),
     },
     instructions,
-    ttlMs: 3_600_000,
+    ttlMs: DEFAULT_STATIC_CACHE_TTL_MS,
     cacheScope: 'public' as const,
   };
 }
@@ -185,10 +204,20 @@ export function decorate2026JsonRpcResponse<T>(
     typeof result.protocolVersion === 'string'
       ? { protocolVersion: MCP_LATEST_VERSION }
       : {};
+  const resolvedResultType = typeof result.resultType === 'string' ? result.resultType : 'complete';
+  const cacheDefaults = resolvedResultType === 'complete' ? getDefaultCacheMetadata(result) : null;
+  const cachePatch: Record<string, unknown> = {};
+  if (cacheDefaults) {
+    if (typeof result.ttlMs !== 'number') cachePatch.ttlMs = cacheDefaults.ttlMs;
+    if (result.cacheScope !== 'public' && result.cacheScope !== 'private') {
+      cachePatch.cacheScope = cacheDefaults.cacheScope;
+    }
+  }
   return {
     ...obj,
     result: {
-      resultType: typeof result.resultType === 'string' ? result.resultType : 'complete',
+      resultType: resolvedResultType,
+      ...cachePatch,
       ...result,
       ...negotiatedPatch,
       _meta: {
