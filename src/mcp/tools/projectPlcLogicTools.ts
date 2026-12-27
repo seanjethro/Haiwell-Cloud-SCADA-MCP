@@ -2,8 +2,6 @@
  * Project Lifecycle, Multi-Vendor PLC Drivers, Tag Database & IEC 61131-3 Tools.
  */
 
-import fs from "node:fs";
-import path from "node:path";
 import { z } from "zod";
 import { defaultArtifactStore } from "../artifactStore";
 import { HAIWELL_REGISTER_MAP } from "../haiwellRegisters";
@@ -18,9 +16,7 @@ import {
 } from "../plcAddressing";
 import {
   transpileStToHaiwellJs,
-  validateFbdNetwork,
-  validateLadderGraph,
-  validateStructuredText,
+  validatePouSource,
 } from "../iec61131";
 import { compileProjectToHwExport } from "../hwExportCompiler";
 import { importHwrunProject } from "../hwrunImporter";
@@ -30,14 +26,13 @@ import {
   resolveSafePdfOutputPath,
   writeBufferSafelyNoFollow,
 } from "../pdfDossierCompiler";
-import { isBlockedSsrfHost } from "../protocolAdapters";
 import { validateHaiwellScript } from "../scriptAnalyzer";
 import {
   buildProjectExportBundle,
   checkTagWriteSafety,
   runProjectSafetyAudit,
 } from "../projectAuditAndExport";
-import type { HaiwellProject } from "../types";
+import type { HaiwellProject, PlcDriverProtocol } from "../types";
 import {
   DEFAULT_PROJECT_ID,
   defineTool,
@@ -47,7 +42,6 @@ import {
   PLC_PROTOCOLS,
   type HaiwellToolDefinition,
 } from "./shared";
-import type { PlcDriverProtocol, TagDefinition } from "../types";
 
 export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
   // =========================================================================
@@ -451,18 +445,28 @@ export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
         return { deleted, entityType: 'project', entityId: input.entityId };
       }
       const project = store.getProject(input.projectId);
-
-      if (input.entityType === 'tag') {
-        if (!hasOwnTag(project, input.entityId)) throw new Error(`Tag "${input.entityId}" not found.`);
-        const deps = store.findTagDependents(project, input.entityId);
+      const checkEntityDeps = (deps: string[], message?: string) => {
         if (deps.length > 0 && !input.cascade) {
           return {
             deleted: false,
             blockedBy: 'REFERENTIAL_INTEGRITY',
             dependents: deps,
-            message: `Cannot delete tag "${input.entityId}" because ${deps.length} object(s) reference it. Pass cascade=true to prune references.`,
+            message:
+              message ??
+              `Cannot delete ${input.entityType} "${input.entityId}" because ${deps.length} object(s) reference it. Pass cascade=true to prune.`,
           };
         }
+        return null;
+      };
+
+      if (input.entityType === 'tag') {
+        if (!hasOwnTag(project, input.entityId)) throw new Error(`Tag "${input.entityId}" not found.`);
+        const deps = store.findTagDependents(project, input.entityId);
+        const blocked = checkEntityDeps(
+          deps,
+          `Cannot delete tag "${input.entityId}" because ${deps.length} object(s) reference it. Pass cascade=true to prune references.`
+        );
+        if (blocked) return blocked;
         delete project.tags[input.entityId];
         if (input.cascade) {
           project.alarms = project.alarms.filter((a) => a.tagName !== input.entityId);
@@ -554,14 +558,11 @@ export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
         const boundTags = Object.values(project.tags)
           .filter((t) => t.deviceId === input.entityId)
           .map((t) => t.name);
-        if (boundTags.length > 0 && !input.cascade) {
-          return {
-            deleted: false,
-            blockedBy: 'REFERENTIAL_INTEGRITY',
-            dependents: boundTags,
-            message: `Device "${input.entityId}" has ${boundTags.length} bound tag(s). Pass cascade=true to detach.`,
-          };
-        }
+        const blocked = checkEntityDeps(
+          boundTags,
+          `Device "${input.entityId}" has ${boundTags.length} bound tag(s). Pass cascade=true to detach.`
+        );
+        if (blocked) return blocked;
         const before = project.devices.length;
         project.devices = project.devices.filter((d) => d.id !== input.entityId);
         if (project.devices.length === before) throw new Error(`Device "${input.entityId}" not found.`);
@@ -600,14 +601,11 @@ export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
             screenDeps.push(`event_trigger:${ev.id}`);
           }
         }
-        if (screenDeps.length > 0 && !input.cascade) {
-          return {
-            deleted: false,
-            blockedBy: 'REFERENTIAL_INTEGRITY',
-            dependents: screenDeps,
-            message: `Cannot delete screen "${input.entityId}" because ${screenDeps.length} reference(s) point to it. Pass cascade=true to prune.`,
-          };
-        }
+        const blocked = checkEntityDeps(
+          screenDeps,
+          `Cannot delete screen "${input.entityId}" because ${screenDeps.length} reference(s) point to it. Pass cascade=true to prune.`
+        );
+        if (blocked) return blocked;
         project.screens = project.screens.filter((s) => s.id !== input.entityId);
         if (input.cascade) {
           if (project.startupScreenId === input.entityId) {
@@ -632,22 +630,19 @@ export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
       if (input.entityType === 'widget') {
         const scr = project.screens.find((s) => s.id === input.parentScreenId);
         if (!scr) throw new Error(`Widget deletion requires valid parentScreenId.`);
-        const pipeDeps = (scr.pipes ?? [])
-          .filter((p) => p.fromWidgetId === input.entityId || p.toWidgetId === input.entityId)
-          .map((p) => `pipe:${p.id}`);
-        if (pipeDeps.length > 0 && !input.cascade) {
-          return {
-            deleted: false,
-            blockedBy: 'REFERENTIAL_INTEGRITY',
-            dependents: pipeDeps,
-            message: `Cannot delete widget "${input.entityId}" because ${pipeDeps.length} pipe(s) connect to it. Pass cascade=true to prune.`,
-          };
-        }
+        const isConnectedPipe = (p: { fromWidgetId: string; toWidgetId: string }) =>
+          p.fromWidgetId === input.entityId || p.toWidgetId === input.entityId;
+        const pipeDeps = (scr.pipes ?? []).filter(isConnectedPipe).map((p) => `pipe:${p.id}`);
+        const blocked = checkEntityDeps(
+          pipeDeps,
+          `Cannot delete widget "${input.entityId}" because ${pipeDeps.length} pipe(s) connect to it. Pass cascade=true to prune.`
+        );
+        if (blocked) return blocked;
         const before = scr.widgets.length;
         scr.widgets = scr.widgets.filter((w) => w.id !== input.entityId);
         if (scr.widgets.length === before) throw new Error(`Widget "${input.entityId}" not found.`);
         if (input.cascade && scr.pipes) {
-          scr.pipes = scr.pipes.filter((p) => p.fromWidgetId !== input.entityId && p.toWidgetId !== input.entityId);
+          scr.pipes = scr.pipes.filter((p) => !isConnectedPipe(p));
         }
         store.saveProject(project);
         return { deleted: true, entityType: 'widget', entityId: input.entityId, cascadedDependents: pipeDeps };
@@ -659,57 +654,36 @@ export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
         return next;
       };
 
-      const checkEntityDeps = (deps: string[]) => {
-        if (deps.length > 0 && !input.cascade) {
-          return {
-            deleted: false,
-            blockedBy: 'REFERENTIAL_INTEGRITY',
-            dependents: deps,
-            message: `Cannot delete ${input.entityType} "${input.entityId}" because ${deps.length} object(s) reference it. Pass cascade=true to prune.`,
-          };
-        }
-        return null;
-      };
-
       switch (input.entityType) {
         case 'pou': project.pous = removeById(project.pous); break;
         case 'faceplate': project.faceplates = removeById(project.faceplates); break;
         case 'script': {
           const targetScript = project.scripts.find((s) => s.id === input.entityId);
           if (!targetScript) throw new Error(`script "${input.entityId}" not found.`);
+          const refsScript = (item: { actionType: string; targetId: string }) =>
+            item.actionType === 'RUN_SCRIPT' && (item.targetId === input.entityId || item.targetId === targetScript.name);
           const deps = [
-            ...project.eventTriggers
-              .filter((ev) => ev.actionType === 'RUN_SCRIPT' && (ev.targetId === input.entityId || ev.targetId === targetScript.name))
-              .map((ev) => `event_trigger:${ev.id}`),
-            ...project.schedules
-              .filter((sch) => sch.actionType === 'RUN_SCRIPT' && (sch.targetId === input.entityId || sch.targetId === targetScript.name))
-              .map((sch) => `schedule:${sch.id}`),
+            ...project.eventTriggers.filter(refsScript).map((ev) => `event_trigger:${ev.id}`),
+            ...project.schedules.filter(refsScript).map((sch) => `schedule:${sch.id}`),
           ];
           const blocked = checkEntityDeps(deps);
           if (blocked) return blocked;
           project.scripts = removeById(project.scripts);
           if (input.cascade) {
-            project.eventTriggers = project.eventTriggers.filter(
-              (ev) => !(ev.actionType === 'RUN_SCRIPT' && (ev.targetId === input.entityId || ev.targetId === targetScript.name))
-            );
-            project.schedules = project.schedules.filter(
-              (sch) => !(sch.actionType === 'RUN_SCRIPT' && (sch.targetId === input.entityId || sch.targetId === targetScript.name))
-            );
+            project.eventTriggers = project.eventTriggers.filter((ev) => !refsScript(ev));
+            project.schedules = project.schedules.filter((sch) => !refsScript(sch));
           }
           break;
         }
         case 'event_trigger': project.eventTriggers = removeById(project.eventTriggers); break;
         case 'webhook': {
-          const deps = project.eventTriggers
-            .filter((ev) => ev.actionType === 'SEND_WEBHOOK' && ev.targetId === input.entityId)
-            .map((ev) => `event_trigger:${ev.id}`);
-          const blocked = checkEntityDeps(deps);
+          const refsWebhook = (ev: { actionType: string; targetId: string }) =>
+            ev.actionType === 'SEND_WEBHOOK' && ev.targetId === input.entityId;
+          const blocked = checkEntityDeps(project.eventTriggers.filter(refsWebhook).map((ev) => `event_trigger:${ev.id}`));
           if (blocked) return blocked;
           project.webhooks = removeById(project.webhooks);
           if (input.cascade) {
-            project.eventTriggers = project.eventTriggers.filter(
-              (ev) => !(ev.actionType === 'SEND_WEBHOOK' && ev.targetId === input.entityId)
-            );
+            project.eventTriggers = project.eventTriggers.filter((ev) => !refsWebhook(ev));
           }
           break;
         }
@@ -729,24 +703,18 @@ export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
         }
         case 'recipe_group': {
           const prefix = `${input.entityId}:`;
+          const refsRecipe = (item: { actionType: string; targetId: string }) =>
+            item.actionType === 'DOWNLOAD_RECIPE' && item.targetId.startsWith(prefix);
           const deps = [
-            ...project.eventTriggers
-              .filter((ev) => ev.actionType === 'DOWNLOAD_RECIPE' && ev.targetId.startsWith(prefix))
-              .map((ev) => `event_trigger:${ev.id}`),
-            ...project.schedules
-              .filter((sch) => sch.actionType === 'DOWNLOAD_RECIPE' && sch.targetId.startsWith(prefix))
-              .map((sch) => `schedule:${sch.id}`),
+            ...project.eventTriggers.filter(refsRecipe).map((ev) => `event_trigger:${ev.id}`),
+            ...project.schedules.filter(refsRecipe).map((sch) => `schedule:${sch.id}`),
           ];
           const blocked = checkEntityDeps(deps);
           if (blocked) return blocked;
           project.recipes = removeById(project.recipes);
           if (input.cascade) {
-            project.eventTriggers = project.eventTriggers.filter(
-              (ev) => !(ev.actionType === 'DOWNLOAD_RECIPE' && ev.targetId.startsWith(prefix))
-            );
-            project.schedules = project.schedules.filter(
-              (sch) => !(sch.actionType === 'DOWNLOAD_RECIPE' && sch.targetId.startsWith(prefix))
-            );
+            project.eventTriggers = project.eventTriggers.filter((ev) => !refsRecipe(ev));
+            project.schedules = project.schedules.filter((sch) => !refsRecipe(sch));
           }
           break;
         }
@@ -772,16 +740,13 @@ export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
         case 'data_reporting_server': project.dataReportingServers = removeById(project.dataReportingServers); break;
         case 'schedule': project.schedules = removeById(project.schedules); break;
         case 'report': {
-          const deps = project.schedules
-            .filter((sch) => sch.actionType === 'EXPORT_REPORT' && sch.targetId === input.entityId)
-            .map((sch) => `schedule:${sch.id}`);
-          const blocked = checkEntityDeps(deps);
+          const refsReport = (sch: { actionType: string; targetId: string }) =>
+            sch.actionType === 'EXPORT_REPORT' && sch.targetId === input.entityId;
+          const blocked = checkEntityDeps(project.schedules.filter(refsReport).map((sch) => `schedule:${sch.id}`));
           if (blocked) return blocked;
           project.reports = removeById(project.reports);
           if (input.cascade) {
-            project.schedules = project.schedules.filter(
-              (sch) => !(sch.actionType === 'EXPORT_REPORT' && sch.targetId === input.entityId)
-            );
+            project.schedules = project.schedules.filter((sch) => !refsReport(sch));
           }
           break;
         }
@@ -792,7 +757,7 @@ export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
         case 'audio': project.audioClips = removeById(project.audioClips); break;
       }
       store.saveProject(project);
-      return { deleted: true, entityType: 'entityType' in input ? input.entityType : 'unknown', entityId: input.entityId, revision: project.revision };
+      return { deleted: true, entityType: input.entityType, entityId: input.entityId, revision: project.revision };
     },
   }),
 
@@ -843,21 +808,24 @@ export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
     handler: (input, store) => {
       const bundle = buildProjectExportBundle(store.getProject(input.projectId));
       if (!input.includeArtifacts || input.includeArtifacts.length === 0) return bundle;
+      const ARTIFACT_KEY_MAP: Record<(typeof input.includeArtifacts)[number], Array<keyof typeof bundle.artifacts>> = {
+        hwdev_manifest: ['project.hwdev.manifest.json'],
+        project_json: ['project.hwsp.json'],
+        haiwell_variables_csv: ['haiwell_variables_import.csv', 'haiwell_internal_variables.csv'],
+        tags_csv: ['tags.csv'],
+        opcua_xml: ['opcua/nodeset2.xml'],
+        mqtt_json: ['mqtt/bindings.json'],
+        hmi_svg: ['screens/svg'],
+        pous: ['plc/pous'],
+        scripts: ['scripts/js'],
+        hwexport_xml: ['project.hwExport'],
+      };
       const selected: Record<string, unknown> = {};
-      if (input.includeArtifacts.includes('hwdev_manifest'))
-        selected['project.hwdev.manifest.json'] = bundle.artifacts['project.hwdev.manifest.json'];
-      if (input.includeArtifacts.includes('project_json')) selected['project.hwsp.json'] = bundle.artifacts['project.hwsp.json'];
-      if (input.includeArtifacts.includes('haiwell_variables_csv')) {
-        selected['haiwell_variables_import.csv'] = bundle.artifacts['haiwell_variables_import.csv'];
-        selected['haiwell_internal_variables.csv'] = bundle.artifacts['haiwell_internal_variables.csv'];
+      for (const reqKey of input.includeArtifacts) {
+        for (const artifactKey of ARTIFACT_KEY_MAP[reqKey]) {
+          selected[artifactKey] = bundle.artifacts[artifactKey];
+        }
       }
-      if (input.includeArtifacts.includes('tags_csv')) selected['tags.csv'] = bundle.artifacts['tags.csv'];
-      if (input.includeArtifacts.includes('opcua_xml')) selected['opcua/nodeset2.xml'] = bundle.artifacts['opcua/nodeset2.xml'];
-      if (input.includeArtifacts.includes('mqtt_json')) selected['mqtt/bindings.json'] = bundle.artifacts['mqtt/bindings.json'];
-      if (input.includeArtifacts.includes('hmi_svg')) selected['screens/svg'] = bundle.artifacts['screens/svg'];
-      if (input.includeArtifacts.includes('pous')) selected['plc/pous'] = bundle.artifacts['plc/pous'];
-      if (input.includeArtifacts.includes('scripts')) selected['scripts/js'] = bundle.artifacts['scripts/js'];
-      if (input.includeArtifacts.includes('hwexport_xml')) selected['project.hwExport'] = bundle.artifacts['project.hwExport'];
       return { ...bundle, artifacts: selected };
     },
   }),
@@ -1769,11 +1737,7 @@ export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
       source:
         'PROGRAM PumpSafetyInterlock\nVAR_INPUT\n  EStop_OK AT %IX0.0 : BOOL;\n  FlowRate : REAL;\nEND_VAR\nVAR_OUTPUT\n  PumpCmd AT %QX0.0 : BOOL;\nEND_VAR\nIF NOT EStop_OK THEN\n  PumpCmd := FALSE;\nELSIF FlowRate > 15.0 THEN\n  PumpCmd := TRUE;\nEND_IF;\nEND_PROGRAM',
     },
-    handler: (input) => {
-      if (input.language === 'ST') return validateStructuredText(input.source);
-      if (input.language === 'LD') return validateLadderGraph(input.pouName, input.source);
-      return validateFbdNetwork(input.pouName, input.source);
-    },
+    handler: (input) => validatePouSource(input.language, input.pouName, input.source),
   }),
 
   defineTool({
@@ -1802,12 +1766,7 @@ export const PROJECT_PLC_LOGIC_TOOLS: HaiwellToolDefinition[] = [
     },
     handler: (input, store) => {
       const project = store.getProject(input.projectId);
-      const validation =
-        input.language === 'ST'
-          ? validateStructuredText(input.source)
-          : input.language === 'LD'
-            ? validateLadderGraph(input.name, input.source)
-            : validateFbdNetwork(input.name, input.source);
+      const validation = validatePouSource(input.language, input.name, input.source);
 
       if (!validation.valid) {
         return { saved: false, reason: 'IEC_61131_3_VALIDATION_FAILED', validation };

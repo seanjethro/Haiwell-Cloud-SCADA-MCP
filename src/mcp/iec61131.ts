@@ -401,6 +401,106 @@ function expandBodyStatements(lines: { text: string; line: number }[]): LogicalS
   return result;
 }
 
+function findMatchingClose(str: string, openIdx: number, openCh = '(', closeCh = ')'): number {
+  let depth = 0;
+  for (let i = openIdx; i < str.length; i++) {
+    if (str[i] === openCh) depth++;
+    else if (str[i] === closeCh) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function findMatchingOpen(str: string, closeIdx: number, openCh = '(', closeCh = ')'): number {
+  let depth = 0;
+  for (let i = closeIdx; i >= 0; i--) {
+    if (str[i] === closeCh) depth++;
+    else if (str[i] === openCh) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function isReadOnlyHardwareInput(target: string): boolean {
+  return /^(?:X|AI)\d+(?:\.\d+)?$/i.test(target) || /^%I/i.test(target);
+}
+
+function expandVarSegments(text: string, lineNum: number, stripHeader: boolean): { text: string; lineNum: number }[] {
+  const { masked, literals } = maskIecStrings(text);
+  let expanded = masked;
+  if (stripHeader) {
+    expanded = expanded.replace(
+      /^((?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_GLOBAL|VAR_TEMP|VAR_EXTERNAL|VAR)(?:\s+(?:CONSTANT|RETAIN|PERSISTENT))*)\s+/i,
+      '$1\n'
+    );
+  }
+  expanded = expanded.replace(/;\s*(?=\S)/g, ';\n').replace(/\s+(END_VAR)\b/gi, '\n$1');
+  const out: { text: string; lineNum: number }[] = [];
+  for (const part of expanded.split('\n')) {
+    const restored = unmaskIecStrings(part, literals).trim();
+    if (restored) out.push({ text: restored, lineNum });
+  }
+  return out;
+}
+
+function checkMutableVariable(
+  targetVar: DeclaredVariable,
+  varName: string,
+  lineNum: number,
+  contextLabel: string,
+  diagnostics: Iec61131Diagnostic[]
+): void {
+  if (targetVar.section === 'VAR_INPUT') {
+    diagnostics.push({
+      code: 'IEC-SAFE-005',
+      severity: 'ERROR',
+      line: lineNum,
+      column: 1,
+      rule: 'IEC 61131-3 §6.6.2 VAR_INPUT Immutability',
+      message: contextLabel === 'FOR'
+        ? `Cannot use VAR_INPUT "${varName}" as a FOR loop control variable.`
+        : `Cannot assign to VAR_INPUT "${varName}" inside POU body.`,
+      fixHint: contextLabel === 'FOR'
+        ? 'Declare a local VAR or VAR_TEMP integer as the FOR loop counter.'
+        : `Move "${varName}" to VAR_IN_OUT or assign to a VAR_OUTPUT / local VAR.`,
+    });
+  }
+  if (targetVar.constant) {
+    diagnostics.push({
+      code: 'IEC-SAFE-006',
+      severity: 'ERROR',
+      line: lineNum,
+      column: 1,
+      rule: 'IEC 61131-3 CONSTANT Immutability',
+      message: contextLabel === 'FOR'
+        ? `Cannot use CONSTANT "${varName}" as a FOR loop control variable.`
+        : `Cannot assign to CONSTANT variable "${varName}".`,
+      fixHint: contextLabel === 'FOR'
+        ? 'Use a mutable local integer variable for the FOR loop counter.'
+        : 'Remove CONSTANT qualifier or assign to a mutable variable.',
+    });
+  }
+  if (targetVar.directAddress && /^%I/i.test(targetVar.directAddress)) {
+    diagnostics.push({
+      code: 'IEC-SAFE-004',
+      severity: 'ERROR',
+      line: lineNum,
+      column: 1,
+      rule: 'Hardware Input Immutability',
+      message: contextLabel === 'FOR'
+        ? `Cannot use hardware input "${varName}" (${targetVar.directAddress}) as a FOR loop counter.`
+        : `Variable "${varName}" is bound to read-only hardware input "${targetVar.directAddress}".`,
+      fixHint: contextLabel === 'FOR'
+        ? 'Use a local integer variable for the FOR loop counter.'
+        : 'Bind writable outputs to %QX / %QW or internal %MW memory.',
+    });
+  }
+}
+
 export function validateStructuredText(source: string): Iec61131ValidationResult {
   const diagnostics: Iec61131Diagnostic[] = [];
   const variables: DeclaredVariable[] = [];
@@ -450,29 +550,15 @@ export function validateStructuredText(source: string): Iec61131ValidationResult
     const t = rawLine.trim();
     if (/^(?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_GLOBAL|VAR_TEMP|VAR_EXTERNAL|VAR)(?:\s+(?:CONSTANT|RETAIN|PERSISTENT))*\b/i.test(t)) {
       preVarBlock = !/\bEND_VAR\b/i.test(t);
-      const { masked, literals } = maskIecStrings(t);
-      const expanded = masked
-        .replace(/^((?:VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_GLOBAL|VAR_TEMP|VAR_EXTERNAL|VAR)(?:\s+(?:CONSTANT|RETAIN|PERSISTENT))*)\s+/i, '$1\n')
-        .replace(/;\s*(?=\S)/g, ';\n')
-        .replace(/\s+(END_VAR)\b/gi, '\n$1');
-      for (const part of expanded.split('\n')) {
-        const restored = unmaskIecStrings(part, literals).trim();
-        if (restored) numberedLines.push({ text: restored, lineNum });
-      }
+      numberedLines.push(...expandVarSegments(t, lineNum, true));
     } else if (preVarBlock && t.includes(';')) {
       if (/\bEND_VAR\b/i.test(t)) preVarBlock = false;
-      const { masked, literals } = maskIecStrings(t);
-      const expanded = masked.replace(/;\s*(?=\S)/g, ';\n').replace(/\s+(END_VAR)\b/gi, '\n$1');
-      for (const part of expanded.split('\n')) {
-        const restored = unmaskIecStrings(part, literals).trim();
-        if (restored) numberedLines.push({ text: restored, lineNum });
-      }
+      numberedLines.push(...expandVarSegments(t, lineNum, false));
     } else {
       if (/\bEND_VAR\b/i.test(t)) preVarBlock = false;
       numberedLines.push({ text: rawLine, lineNum });
     }
   });
-  const lines = rawLines;
 
   let pouType: 'PROGRAM' | 'FUNCTION_BLOCK' | 'FUNCTION' | undefined;
   let pouName: string | undefined;
@@ -820,38 +906,8 @@ export function validateStructuredText(source: string): Iec61131ValidationResult
         });
       } else {
         const iterVar = varMap.get(fm[1].toUpperCase());
-        if (iterVar?.section === 'VAR_INPUT') {
-          diagnostics.push({
-            code: 'IEC-SAFE-005',
-            severity: 'ERROR',
-            line: lineNum,
-            column: 1,
-            rule: 'IEC 61131-3 §6.6.2 VAR_INPUT Immutability',
-            message: `Cannot use VAR_INPUT "${fm[1]}" as a FOR loop control variable.`,
-            fixHint: 'Declare a local VAR or VAR_TEMP integer as the FOR loop counter.',
-          });
-        }
-        if (iterVar?.constant) {
-          diagnostics.push({
-            code: 'IEC-SAFE-006',
-            severity: 'ERROR',
-            line: lineNum,
-            column: 1,
-            rule: 'IEC 61131-3 CONSTANT Immutability',
-            message: `Cannot use CONSTANT "${fm[1]}" as a FOR loop control variable.`,
-            fixHint: 'Use a mutable local integer variable for the FOR loop counter.',
-          });
-        }
-        if (iterVar?.directAddress && /^%I/i.test(iterVar.directAddress)) {
-          diagnostics.push({
-            code: 'IEC-SAFE-004',
-            severity: 'ERROR',
-            line: lineNum,
-            column: 1,
-            rule: 'Hardware Input Immutability',
-            message: `Cannot use hardware input "${fm[1]}" (${iterVar.directAddress}) as a FOR loop counter.`,
-            fixHint: 'Use a local integer variable for the FOR loop counter.',
-          });
+        if (iterVar) {
+          checkMutableVariable(iterVar, fm[1], lineNum, 'FOR', diagnostics);
         }
         checkExpressionIdentifiers(`${fm[1]} ${fm[2]} ${fm[3]} ${fm[4] ?? ''}`, lineNum, varMap, pouName, diagnostics);
       }
@@ -1108,39 +1164,7 @@ export function validateStructuredText(source: string): Iec61131ValidationResult
               fixHint: 'Only standard function block instances support member assignment (e.g., T1.PT := T#5s;).',
             });
           }
-          if (lhsVar.section === 'VAR_INPUT') {
-            diagnostics.push({
-              code: 'IEC-SAFE-005',
-              severity: 'ERROR',
-              line: lineNum,
-              column: 1,
-              rule: 'IEC 61131-3 §6.6.2 VAR_INPUT Immutability',
-              message: `Cannot assign to VAR_INPUT "${lhsBase}" inside POU body.`,
-              fixHint: `Move "${lhsBase}" to VAR_IN_OUT or assign to a VAR_OUTPUT / local VAR.`,
-            });
-          }
-          if (lhsVar.constant) {
-            diagnostics.push({
-              code: 'IEC-SAFE-006',
-              severity: 'ERROR',
-              line: lineNum,
-              column: 1,
-              rule: 'IEC 61131-3 CONSTANT Immutability',
-              message: `Cannot assign to CONSTANT variable "${lhsBase}".`,
-              fixHint: 'Remove CONSTANT qualifier or assign to a mutable variable.',
-            });
-          }
-          if (lhsVar.directAddress && /^%I/i.test(lhsVar.directAddress)) {
-            diagnostics.push({
-              code: 'IEC-SAFE-004',
-              severity: 'ERROR',
-              line: lineNum,
-              column: 1,
-              rule: 'Hardware Input Immutability',
-              message: `Variable "${lhsBase}" is bound to read-only hardware input "${lhsVar.directAddress}".`,
-              fixHint: 'Bind writable outputs to %QX / %QW or internal %MW memory.',
-            });
-          }
+          checkMutableVariable(lhsVar, lhsBase, lineNum, 'ASSIGN', diagnostics);
 
           if (!lhsMemberMatch) {
             const lhsBits = BIT_WIDTH[lhsVar.dataType];
@@ -1172,32 +1196,8 @@ export function validateStructuredText(source: string): Iec61131ValidationResult
               const { masked: maskedRhs } = maskIecStrings(rhsTrim);
               // Strip explicit narrowing conversion calls so INT := REAL_TO_INT(r) + 1 is accepted
               let exprOutsideCasts = maskedRhs;
-              for (const fn of ['TRUNC', 'ROUND']) {
+              for (const fn of ['TRUNC', 'ROUND', '[A-Z0-9]+_TO_[A-Z0-9]+']) {
                 exprOutsideCasts = rewriteBalancedCall(exprOutsideCasts, fn, () => '0');
-              }
-              exprOutsideCasts = exprOutsideCasts.replace(
-                /\b[A-Z0-9]+_TO_[A-Z0-9]+\s*\(/gi,
-                (m) => `__CAST_${m}`
-              );
-              // Remove __CAST_...(...) calls with balanced parens
-              let idxCast = exprOutsideCasts.indexOf('__CAST_');
-              while (idxCast !== -1) {
-                const openParen = exprOutsideCasts.indexOf('(', idxCast);
-                if (openParen === -1) break;
-                let depth = 0;
-                let endParen = openParen;
-                for (let ci = openParen; ci < exprOutsideCasts.length; ci++) {
-                  if (exprOutsideCasts[ci] === '(') depth++;
-                  else if (exprOutsideCasts[ci] === ')') {
-                    depth--;
-                    if (depth === 0) {
-                      endParen = ci;
-                      break;
-                    }
-                  }
-                }
-                exprOutsideCasts = exprOutsideCasts.slice(0, idxCast) + '0' + exprOutsideCasts.slice(endParen + 1);
-                idxCast = exprOutsideCasts.indexOf('__CAST_');
               }
               const isComparisonExpr = /(?:<>|<=|>=|[=<>])|\b(?:AND|OR|XOR|NOT)\b/i.test(exprOutsideCasts);
               if (!isComparisonExpr) {
@@ -1310,7 +1310,7 @@ export function validateStructuredText(source: string): Iec61131ValidationResult
     diagnostics.push({
       code: 'IEC-POU-003',
       severity: 'ERROR',
-      line: lines.length,
+      line: rawLines.length,
       column: 1,
       rule: 'IEC 61131-3 §6.6 Program Organization Unit',
       message: `Missing closing "${expectedEndKeyword}" statement.`,
@@ -1322,7 +1322,7 @@ export function validateStructuredText(source: string): Iec61131ValidationResult
     diagnostics.push({
       code: 'IEC-VAR-007',
       severity: 'ERROR',
-      line: lines.length,
+      line: rawLines.length,
       column: 1,
       rule: 'IEC 61131-3 §6.5.2 Variable Declarations',
       message: `Unclosed "${inVarSection}" block missing END_VAR.`,
@@ -1453,7 +1453,7 @@ export function validateLadderGraph(pouName: string, rungsJson: string): Iec6113
     }
 
     const trimmedCoilTag = rung.coil.tag.trim();
-    if (/^(?:X|AI)\d+(?:\.\d+)?$/i.test(trimmedCoilTag) || /^%I/i.test(trimmedCoilTag)) {
+    if (isReadOnlyHardwareInput(trimmedCoilTag)) {
       diagnostics.push({
         code: 'IEC-SAFE-004',
         severity: 'ERROR',
@@ -1640,7 +1640,7 @@ export function validateFbdNetwork(pouName: string, networkJson: string): Iec611
 
     for (const rawOutSig of Object.values(node.outputs ?? {})) {
       const outSig = String(rawOutSig ?? '').trim();
-      if (/^(?:X|AI)\d+(?:\.\d+)?$/i.test(outSig) || /^%I/i.test(outSig)) {
+      if (isReadOnlyHardwareInput(outSig)) {
         diagnostics.push({
           code: 'IEC-SAFE-004',
           severity: 'ERROR',
@@ -1736,6 +1736,16 @@ export function validateFbdNetwork(pouName: string, networkJson: string): Iec611
   };
 }
 
+export function validatePouSource(
+  language: 'ST' | 'LD' | 'FBD',
+  pouName: string,
+  source: string
+): Iec61131ValidationResult {
+  if (language === 'ST') return validateStructuredText(source);
+  if (language === 'LD') return validateLadderGraph(pouName, source);
+  return validateFbdNetwork(pouName, source);
+}
+
 /**
  * Transpiles a validated IEC 61131-3 Structured Text POU into a deterministic,
  * watchdog-safe Haiwell Cloud SCADA JavaScript cyclic script.
@@ -1818,17 +1828,7 @@ function splitTopLevelBinaryOp(expr: string, opRegex: RegExp): string[] | null {
 function stripOuterParens(expr: string): string {
   let s = expr.trim();
   while (s.startsWith('(') && s.endsWith(')')) {
-    let depth = 0;
-    let wrapsAll = true;
-    for (let i = 0; i < s.length - 1; i++) {
-      if (s[i] === '(') depth++;
-      else if (s[i] === ')') depth--;
-      if (depth === 0) {
-        wrapsAll = false;
-        break;
-      }
-    }
-    if (!wrapsAll) break;
+    if (findMatchingClose(s, 0) !== s.length - 1) break;
     s = s.slice(1, -1).trim();
   }
   return s;
@@ -1842,18 +1842,7 @@ function rewriteBalancedCall(expr: string, fnName: string, transform: (argsInner
   while ((m = re.exec(expr)) !== null) {
     const openParen = expr.indexOf('(', m.index);
     if (openParen === -1) continue;
-    let depth = 0;
-    let closeParen = -1;
-    for (let i = openParen; i < expr.length; i++) {
-      if (expr[i] === '(') depth++;
-      else if (expr[i] === ')') {
-        depth--;
-        if (depth === 0) {
-          closeParen = i;
-          break;
-        }
-      }
-    }
+    const closeParen = findMatchingClose(expr, openParen);
     if (closeParen === -1) break;
     out += expr.slice(lastIdx, m.index);
     const inner = rewriteBalancedCall(expr.slice(openParen + 1, closeParen), fnName, transform);
@@ -1871,18 +1860,7 @@ function rewritePowerOperators(expr: string): string {
   let i = 0;
   while (i < expr.length) {
     if (expr[i] === '(') {
-      let depth = 0;
-      let closeIdx = -1;
-      for (let j = i; j < expr.length; j++) {
-        if (expr[j] === '(') depth++;
-        else if (expr[j] === ')') {
-          depth--;
-          if (depth === 0) {
-            closeIdx = j;
-            break;
-          }
-        }
-      }
+      const closeIdx = findMatchingClose(expr, i);
       if (closeIdx !== -1) {
         s += '(' + rewritePowerOperators(expr.slice(i + 1, closeIdx)) + ')';
         i = closeIdx + 1;
@@ -1915,16 +1893,8 @@ function rewritePowerOperators(expr: string): string {
     if (lhsStart > 0 && (s[lhsStart - 1] === ')' || s[lhsStart - 1] === ']')) {
       const closeCh = s[lhsStart - 1];
       const openCh = closeCh === ')' ? '(' : '[';
-      let d = 0;
-      let p = lhsStart - 1;
-      for (; p >= 0; p--) {
-        if (s[p] === closeCh) d++;
-        else if (s[p] === openCh) {
-          d--;
-          if (d === 0) break;
-        }
-      }
-      lhsStart = Math.max(0, p);
+      const openIdx = findMatchingOpen(s, lhsStart - 1, openCh, closeCh);
+      lhsStart = openIdx === -1 ? 0 : openIdx;
       // Include any preceding function/identifier chain like Math.abs(...) or arr[...]
       while (lhsStart > 0 && /[A-Za-z0-9_.$]/.test(s[lhsStart - 1])) lhsStart--;
     } else {
@@ -1940,34 +1910,20 @@ function rewritePowerOperators(expr: string): string {
       while (rhsEnd < s.length && /\s/.test(s[rhsEnd])) rhsEnd++;
     }
     if (rhsEnd < s.length && s[rhsEnd] === '(') {
-      let d = 0;
-      for (; rhsEnd < s.length; rhsEnd++) {
-        if (s[rhsEnd] === '(') d++;
-        else if (s[rhsEnd] === ')') {
-          d--;
-          if (d === 0) {
-            rhsEnd++;
-            break;
-          }
-        }
-      }
+      const closeIdx = findMatchingClose(s, rhsEnd);
+      rhsEnd = closeIdx === -1 ? s.length : closeIdx + 1;
     } else {
       while (rhsEnd < s.length && /[A-Za-z0-9_.$]/.test(s[rhsEnd])) rhsEnd++;
       // Include trailing call (...) or index [...] if attached to identifier
       while (rhsEnd < s.length && (s[rhsEnd] === '(' || s[rhsEnd] === '[')) {
         const openCh = s[rhsEnd];
         const closeCh = openCh === '(' ? ')' : ']';
-        let d = 0;
-        for (; rhsEnd < s.length; rhsEnd++) {
-          if (s[rhsEnd] === openCh) d++;
-          else if (s[rhsEnd] === closeCh) {
-            d--;
-            if (d === 0) {
-              rhsEnd++;
-              break;
-            }
-          }
+        const closeIdx = findMatchingClose(s, rhsEnd, openCh, closeCh);
+        if (closeIdx === -1) {
+          rhsEnd = s.length;
+          break;
         }
+        rhsEnd = closeIdx + 1;
       }
     }
 
@@ -2097,18 +2053,7 @@ function rewriteLogicAndBitwiseExpr(
   let i = 0;
   while (i < s.length) {
     if (s[i] === '(') {
-      let depth = 0;
-      let closeIdx = -1;
-      for (let j = i; j < s.length; j++) {
-        if (s[j] === '(') depth++;
-        else if (s[j] === ')') {
-          depth--;
-          if (depth === 0) {
-            closeIdx = j;
-            break;
-          }
-        }
-      }
+      const closeIdx = findMatchingClose(s, i);
       if (closeIdx !== -1) {
         const inside = s.slice(i + 1, closeIdx);
         const args = splitTopLevelArgs(inside);
@@ -2130,6 +2075,22 @@ function rewriteLogicAndBitwiseExpr(
 const STANDARD_FB_OUTPUT_PINS = new Set([
   'Q', 'Q1', 'QU', 'QD', 'ET', 'CV', 'OUT', 'IN', 'PT', 'PV', 'R', 'S', 'S1', 'R1', 'CU', 'CD', 'LD', 'CLK', 'SP', 'KP', 'KI', 'KD',
 ]);
+
+const FB_HELPER_TEMPLATES: Record<string, string> = {
+  TON: `function __FB_TON(k, args) { var s = __getFb(k, { Q: false, ET: 0 }); var pt = args.PT !== undefined ? Number(args.PT) : (s.PT !== undefined ? Number(s.PT) : 0); if (args.IN) { s.ET = Math.min(pt, (s.ET || 0) + __scanMs); s.Q = s.ET >= pt; } else { s.ET = 0; s.Q = false; } return s; }`,
+  TOF: `function __FB_TOF(k, args) { var s = __getFb(k, { Q: false, ET: 0 }); var pt = args.PT !== undefined ? Number(args.PT) : (s.PT !== undefined ? Number(s.PT) : 0); if (args.IN) { s.Q = true; s.ET = 0; } else if (s.Q) { s.ET = Math.min(pt, (s.ET || 0) + __scanMs); if (s.ET >= pt) s.Q = false; } return s; }`,
+  TP: `function __FB_TP(k, args) { var s = __getFb(k, { Q: false, ET: 0 }); var pt = args.PT !== undefined ? Number(args.PT) : (s.PT !== undefined ? Number(s.PT) : 0); if (args.IN && !s.Q && (s.ET || 0) === 0) { if (pt > 0) { s.Q = true; s.ET = Math.min(pt, __scanMs); if (s.ET >= pt) s.Q = false; } } else if (s.Q) { s.ET = Math.min(pt, (s.ET || 0) + __scanMs); if (s.ET >= pt) { s.Q = false; } } if (!s.Q && !args.IN) { s.ET = 0; } return s; }`,
+  CTU: `function __FB_CTU(k, args) { var s = __getFb(k, { Q: false, CV: 0, _prev: false }); var pv = args.PV !== undefined ? Number(args.PV) : 0; if (args.R) { s.CV = 0; } else if (args.CU && !s._prev) { s.CV = (s.CV || 0) + 1; } s._prev = Boolean(args.CU); s.Q = s.CV >= pv; return s; }`,
+  CTD: `function __FB_CTD(k, args) { var s = __getFb(k, { Q: false, CV: 0, _prev: false }); var pv = args.PV !== undefined ? Number(args.PV) : 0; if (args.LD) { s.CV = pv; } else if (args.CD && !s._prev) { s.CV = (s.CV || 0) - 1; } s._prev = Boolean(args.CD); s.Q = s.CV <= 0; return s; }`,
+  CTUD: `function __FB_CTUD(k, args) { var s = __getFb(k, { QU: false, QD: false, CV: 0, _prevU: false, _prevD: false }); var pv = args.PV !== undefined ? Number(args.PV) : 0; if (args.R) { s.CV = 0; } else if (args.LD) { s.CV = pv; } else { if (args.CU && !s._prevU) s.CV = (s.CV || 0) + 1; if (args.CD && !s._prevD) s.CV = (s.CV || 0) - 1; } s._prevU = Boolean(args.CU); s._prevD = Boolean(args.CD); s.QU = s.CV >= pv; s.QD = s.CV <= 0; return s; }`,
+  R_TRIG: `function __FB_R_TRIG(k, args) { var s = __getFb(k, { Q: false, _prev: false }); s.Q = Boolean(args.CLK) && !s._prev; s._prev = Boolean(args.CLK); return s; }`,
+  F_TRIG: `function __FB_F_TRIG(k, args) { var s = __getFb(k, { Q: false, _prev: false }); s.Q = !Boolean(args.CLK) && Boolean(s._prev); s._prev = Boolean(args.CLK); return s; }`,
+  SR: `function __FB_SR(k, args) { var s = __getFb(k, { Q1: false }); s.Q1 = Boolean(args.S1) || (!Boolean(args.R) && Boolean(s.Q1)); return s; }`,
+  RS: `function __FB_RS(k, args) { var s = __getFb(k, { Q1: false }); s.Q1 = !Boolean(args.R1) && (Boolean(args.S) || Boolean(s.Q1)); return s; }`,
+  PID: `function __FB_PID(k, args) { var s = __getFb(k, { OUT: 0, _errPrev: 0, _i: 0 }); if (typeof s._i !== "number") s._i = 0; if (typeof s._errPrev !== "number") s._errPrev = 0; var sp = args.SP !== undefined ? Number(args.SP) : 0, pv = args.PV !== undefined ? Number(args.PV) : 0, kp = args.KP !== undefined ? Number(args.KP) : 1, ki = args.KI !== undefined ? Number(args.KI) : 0, kd = args.KD !== undefined ? Number(args.KD) : 0; var dt = __scanMs / 1000.0; var err = sp - pv; s._i += err * dt; var d = dt > 0 ? (err - s._errPrev) / dt : 0; s._errPrev = err; s.OUT = kp * err + ki * s._i + kd * d; return s; }`,
+  HYSTERESIS: `function __FB_HYSTERESIS(k, args) { var s = __getFb(k, { Q: false }); var x = args.X !== undefined ? Number(args.X) : (args.IN !== undefined ? Number(args.IN) : 0), hi = args.HIGH !== undefined ? Number(args.HIGH) : (args.HI !== undefined ? Number(args.HI) : 0), lo = args.LOW !== undefined ? Number(args.LOW) : (args.LO !== undefined ? Number(args.LO) : 0); if (x >= hi) s.Q = true; else if (x <= lo) s.Q = false; return s; }`,
+  SCALE_LIN: `function __FB_SCALE_LIN(k, args) { var s = __getFb(k, { OUT: 0 }); var x = args.X !== undefined ? Number(args.X) : (args.IN !== undefined ? Number(args.IN) : 0), x0 = args.X0 !== undefined ? Number(args.X0) : 0, x1 = args.X1 !== undefined ? Number(args.X1) : 100, y0 = args.Y0 !== undefined ? Number(args.Y0) : 0, y1 = args.Y1 !== undefined ? Number(args.Y1) : 100; s.OUT = (x1 === x0) ? y0 : y0 + ((x - x0) / (x1 - x0)) * (y1 - y0); return s; }`,
+};
 
 export function transpileStToHaiwellJs(
   source: string,
@@ -2186,22 +2147,9 @@ export function transpileStToHaiwellJs(
       `function __getFb(k, def) { if (!__fbStore[k]) __fbStore[k] = def; return __fbStore[k]; }`
     );
   }
-  if (hasStandardFbs) {
-    jsLines.push(
-      `function __FB_TON(k, args) { var s = __getFb(k, { Q: false, ET: 0 }); var pt = args.PT !== undefined ? Number(args.PT) : (s.PT !== undefined ? Number(s.PT) : 0); if (args.IN) { s.ET = Math.min(pt, (s.ET || 0) + __scanMs); s.Q = s.ET >= pt; } else { s.ET = 0; s.Q = false; } return s; }`,
-      `function __FB_TOF(k, args) { var s = __getFb(k, { Q: false, ET: 0 }); var pt = args.PT !== undefined ? Number(args.PT) : (s.PT !== undefined ? Number(s.PT) : 0); if (args.IN) { s.Q = true; s.ET = 0; } else if (s.Q) { s.ET = Math.min(pt, (s.ET || 0) + __scanMs); if (s.ET >= pt) s.Q = false; } return s; }`,
-      `function __FB_TP(k, args) { var s = __getFb(k, { Q: false, ET: 0 }); var pt = args.PT !== undefined ? Number(args.PT) : (s.PT !== undefined ? Number(s.PT) : 0); if (args.IN && !s.Q && (s.ET || 0) === 0) { if (pt > 0) { s.Q = true; s.ET = Math.min(pt, __scanMs); if (s.ET >= pt) s.Q = false; } } else if (s.Q) { s.ET = Math.min(pt, (s.ET || 0) + __scanMs); if (s.ET >= pt) { s.Q = false; } } if (!s.Q && !args.IN) { s.ET = 0; } return s; }`,
-      `function __FB_CTU(k, args) { var s = __getFb(k, { Q: false, CV: 0, _prev: false }); var pv = args.PV !== undefined ? Number(args.PV) : 0; if (args.R) { s.CV = 0; } else if (args.CU && !s._prev) { s.CV = (s.CV || 0) + 1; } s._prev = Boolean(args.CU); s.Q = s.CV >= pv; return s; }`,
-      `function __FB_CTD(k, args) { var s = __getFb(k, { Q: false, CV: 0, _prev: false }); var pv = args.PV !== undefined ? Number(args.PV) : 0; if (args.LD) { s.CV = pv; } else if (args.CD && !s._prev) { s.CV = (s.CV || 0) - 1; } s._prev = Boolean(args.CD); s.Q = s.CV <= 0; return s; }`,
-      `function __FB_CTUD(k, args) { var s = __getFb(k, { QU: false, QD: false, CV: 0, _prevU: false, _prevD: false }); var pv = args.PV !== undefined ? Number(args.PV) : 0; if (args.R) { s.CV = 0; } else if (args.LD) { s.CV = pv; } else { if (args.CU && !s._prevU) s.CV = (s.CV || 0) + 1; if (args.CD && !s._prevD) s.CV = (s.CV || 0) - 1; } s._prevU = Boolean(args.CU); s._prevD = Boolean(args.CD); s.QU = s.CV >= pv; s.QD = s.CV <= 0; return s; }`,
-      `function __FB_R_TRIG(k, args) { var s = __getFb(k, { Q: false, _prev: false }); s.Q = Boolean(args.CLK) && !s._prev; s._prev = Boolean(args.CLK); return s; }`,
-      `function __FB_F_TRIG(k, args) { var s = __getFb(k, { Q: false, _prev: false }); s.Q = !Boolean(args.CLK) && Boolean(s._prev); s._prev = Boolean(args.CLK); return s; }`,
-      `function __FB_SR(k, args) { var s = __getFb(k, { Q1: false }); s.Q1 = Boolean(args.S1) || (!Boolean(args.R) && Boolean(s.Q1)); return s; }`,
-      `function __FB_RS(k, args) { var s = __getFb(k, { Q1: false }); s.Q1 = !Boolean(args.R1) && (Boolean(args.S) || Boolean(s.Q1)); return s; }`,
-      `function __FB_PID(k, args) { var s = __getFb(k, { OUT: 0, _errPrev: 0, _i: 0 }); if (typeof s._i !== "number") s._i = 0; if (typeof s._errPrev !== "number") s._errPrev = 0; var sp = args.SP !== undefined ? Number(args.SP) : 0, pv = args.PV !== undefined ? Number(args.PV) : 0, kp = args.KP !== undefined ? Number(args.KP) : 1, ki = args.KI !== undefined ? Number(args.KI) : 0, kd = args.KD !== undefined ? Number(args.KD) : 0; var dt = __scanMs / 1000.0; var err = sp - pv; s._i += err * dt; var d = dt > 0 ? (err - s._errPrev) / dt : 0; s._errPrev = err; s.OUT = kp * err + ki * s._i + kd * d; return s; }`,
-      `function __FB_HYSTERESIS(k, args) { var s = __getFb(k, { Q: false }); var x = args.X !== undefined ? Number(args.X) : (args.IN !== undefined ? Number(args.IN) : 0), hi = args.HIGH !== undefined ? Number(args.HIGH) : (args.HI !== undefined ? Number(args.HI) : 0), lo = args.LOW !== undefined ? Number(args.LOW) : (args.LO !== undefined ? Number(args.LO) : 0); if (x >= hi) s.Q = true; else if (x <= lo) s.Q = false; return s; }`,
-      `function __FB_SCALE_LIN(k, args) { var s = __getFb(k, { OUT: 0 }); var x = args.X !== undefined ? Number(args.X) : (args.IN !== undefined ? Number(args.IN) : 0), x0 = args.X0 !== undefined ? Number(args.X0) : 0, x1 = args.X1 !== undefined ? Number(args.X1) : 100, y0 = args.Y0 !== undefined ? Number(args.Y0) : 0, y1 = args.Y1 !== undefined ? Number(args.Y1) : 100; s.OUT = (x1 === x0) ? y0 : y0 + ((x - x0) / (x1 - x0)) * (y1 - y0); return s; }`
-    );
+  for (const fbType of new Set(fbVarTypes.values())) {
+    const helper = FB_HELPER_TEMPLATES[fbType];
+    if (helper) jsLines.push(helper);
   }
 
   const resolveExprIdents = (s: string): string => {
@@ -2384,8 +2332,6 @@ export function transpileStToHaiwellJs(
     caseBranchOpen?: boolean;
     caseUsesIfElse?: boolean;
     caseVar?: string;
-    caseBranchCount?: number;
-    watchdogVar?: string;
     loopLabel?: string;
   }
   const blockStack: TranspileFrame[] = [];
@@ -2460,7 +2406,7 @@ export function transpileStToHaiwellJs(
       if (usesRanges) {
         const cv = `__case_${++caseCounter}`;
         jsLines.push(`${pad()}var ${cv} = ${convertExpr(sel)};`);
-        blockStack.push({ kind: 'CASE', caseBranchOpen: false, caseUsesIfElse: true, caseVar: cv, caseBranchCount: 0 });
+        blockStack.push({ kind: 'CASE', caseBranchOpen: false, caseUsesIfElse: true, caseVar: cv });
       } else {
         jsLines.push(`${pad()}switch (${convertExpr(sel)}) {`);
         indent++;
@@ -2493,7 +2439,6 @@ export function transpileStToHaiwellJs(
         }
         indent++;
         top.caseBranchOpen = true;
-        top.caseBranchCount = (top.caseBranchCount ?? 0) + 1;
       } else {
         closeOpenCaseBranch();
         for (const n of parts) jsLines.push(`${pad()}case ${n}:`);
@@ -2516,7 +2461,7 @@ export function transpileStToHaiwellJs(
         jsLines.push(`${pad()}${label}: for (${iter} = ${startJs}; (${stepVar} === 0 ? false : (${stepVar} > 0 ? ${iter} <= ${endVar} : ${iter} >= ${endVar})); ${iter} += ${stepVar}) {`);
         indent++;
         jsLines.push(`${pad()}if (++${wd} > 10000) break;`);
-        blockStack.push({ kind: 'FOR', watchdogVar: wd, loopLabel: label });
+        blockStack.push({ kind: 'FOR', loopLabel: label });
       }
     } else if (/^END_FOR\b/i.test(t)) {
       indent = Math.max(0, indent - 1);
@@ -2530,7 +2475,7 @@ export function transpileStToHaiwellJs(
       jsLines.push(`${pad()}${label}: while (${convertExpr(cond, true)}) {`);
       indent++;
       jsLines.push(`${pad()}if (++${wd} > 10000) break;`);
-      blockStack.push({ kind: 'WHILE', watchdogVar: wd, loopLabel: label });
+      blockStack.push({ kind: 'WHILE', loopLabel: label });
     } else if (/^END_WHILE\b/i.test(t)) {
       indent = Math.max(0, indent - 1);
       jsLines.push(`${pad()}}`);
@@ -2542,7 +2487,7 @@ export function transpileStToHaiwellJs(
       jsLines.push(`${pad()}${label}: do {`);
       indent++;
       jsLines.push(`${pad()}if (++${wd} > 10000) break;`);
-      blockStack.push({ kind: 'REPEAT', watchdogVar: wd, loopLabel: label });
+      blockStack.push({ kind: 'REPEAT', loopLabel: label });
     } else if (/^UNTIL\b/i.test(t)) {
       const cond = t.replace(/^UNTIL\s+/i, '').replace(/;$/, '').trim();
       indent = Math.max(0, indent - 1);

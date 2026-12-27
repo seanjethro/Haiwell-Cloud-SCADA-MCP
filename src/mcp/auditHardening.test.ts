@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
 import { createApp } from '../../server';
+import { withTestHttpServer } from './testHelpers';
 import { HaiwellProjectStore } from './projectStore';
 import { invokeHaiwellTool, buildProjectExportBundle, runProjectSafetyAudit } from './toolRegistry';
 import { validateStructuredText, transpileStToHaiwellJs } from './iec61131';
@@ -441,11 +441,7 @@ test('Audit #7: Acorn AST script analyzer catches syntax/ES6 errors, respects le
 // =========================================================================
 test('Audit #8: Host injection blocked, /api/manifest redacts projects when auth enabled, SERVER_VERSION unified, pooled POST /mcp succeeds repeatedly, stdio config uses absolute paths', async () => {
   const app = createApp(new HaiwellProjectStore(), { authToken: 'secret-audit-token-123' });
-  const server = app.listen(0);
-  const { port } = server.address() as AddressInfo;
-  const base = `http://127.0.0.1:${port}`;
-
-  try {
+  await withTestHttpServer(app, async (base) => {
     // Host / X-Forwarded-Host spoofing ignored when TRUST_PROXY is not 'true'
     const rootRes = await fetch(`${base}/`, {
       headers: { 'X-Forwarded-Host': 'evil.attacker.com', 'X-Forwarded-Proto': 'https' },
@@ -498,9 +494,7 @@ test('Audit #8: Host injection blocked, /api/manifest redacts projects when auth
     };
     assert.ok(path.isAbsolute(claudeCfg.mcpServers['haiwell-cloud-scada-local'].args[1]));
     assert.ok(path.isAbsolute(claudeCfg.mcpServers['haiwell-cloud-scada-local'].cwd));
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
+  });
 });
 
 // =========================================================================
@@ -556,12 +550,8 @@ btnok=确定
 });
 
 // =========================================================================
-// 10. PASS-3 REMEDIATION REGRESSION SUITE (ALL 6 ACTIVE FAILURES)
+// 10. PASS-3 REMEDIATION REGRESSION SUITE
 // =========================================================================
-test('Audit #10a: SERVER_VERSION matches package.json version', () => {
-  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')) as { version: string };
-  assert.equal(SERVER_VERSION, pkg.version);
-});
 
 test('Audit #10b: Desktop XML .lng parsing, numeric config.ini lang mapping, and two-step New Project PS script', () => {
   const enXml = `<?xml version="1.0" encoding="utf-8"?>

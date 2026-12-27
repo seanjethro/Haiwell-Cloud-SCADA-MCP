@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { createApp } from '../../server';
 import { HaiwellProjectStore } from './projectStore';
+import { withTestHttpServer } from './testHelpers';
 import { HAIWELL_TOOLS, invokeHaiwellTool } from './toolRegistry';
 import {
   applyLinearScaling,
@@ -1008,12 +1007,7 @@ test('8. Operational safety: ISA-18.2 dedup/hysteresis, atomic aborts, CRON/SQL 
 test('9. Live headless HTTP & MCP Streamable HTTP wire protocol handles 120+ malformed requests with ZERO HTML UI', async () => {
   const store = new HaiwellProjectStore();
   const app = createApp(store);
-  const server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-  const { port } = server.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${port}`;
-
-  try {
+  await withTestHttpServer(app, async (baseUrl) => {
     // 9A: Verify ZERO UI — GET / returns pure JSON (never HTML)
     const rootRes = await fetch(`${baseUrl}/`);
     assert.equal(rootRes.status, 200);
@@ -1206,9 +1200,7 @@ test('9. Live headless HTTP & MCP Streamable HTTP wire protocol handles 120+ mal
       assert.equal(r.error?.code, 'TOOL_NOT_FOUND');
       mark();
     }
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
+  });
 });
 
 // ============================================================================

@@ -18,6 +18,7 @@ import {
   generatePushbuttonPng,
   generateSolidPngBase64,
 } from './hwPngIcons';
+import { escapeXml as xmlEsc } from './tools/shared';
 import type { HaiwellProject, HmiScreen, HmiVisualRole, HmiWidget, TagDefinition } from './types';
 
 export interface HwExportEventInput {
@@ -52,15 +53,6 @@ export interface HwExportCompileResult {
   variablesBound: number;
   eventsExported?: number;
   warnings: string[];
-}
-
-function xmlEsc(s: string): string {
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
 }
 
 function mapHaiwellVarType(dt: TagDefinition['dataType']): string {
@@ -168,28 +160,17 @@ function getPushbuttonPalette(role?: HmiVisualRole): {
   }
 }
 
+function buildTextStylePair(text: string, color: string, fontSize: number, bold: boolean) {
+  const sh = Number((fontSize * 1.33).toFixed(2));
+  const fs = bold ? 'Bold' : 'Regular';
+  return {
+    single: { t: text, f: 'Arial', s: fontSize, sh, fs, u: 0, st: 0, fe: 'Arial' },
+    langObj: { c: color, t: text, f: 'Arial', s: String(fontSize), sh: String(sh), fs, u: '0', st: '0', fe: 'Arial' },
+  };
+}
+
 function buildTwoStateTextConfig(lang: string, color: string, fontSize: number, bold: boolean) {
-  const single = {
-    t: '',
-    f: 'Arial',
-    s: fontSize,
-    sh: Number((fontSize * 1.33).toFixed(2)),
-    fs: bold ? 'Bold' : 'Regular',
-    u: 0,
-    st: 0,
-    fe: 'Arial',
-  };
-  const langObj = {
-    c: color,
-    t: '',
-    f: 'Arial',
-    s: String(fontSize),
-    sh: String(Number((fontSize * 1.33).toFixed(2))),
-    fs: bold ? 'Bold' : 'Regular',
-    u: '0',
-    st: '0',
-    fe: 'Arial',
-  };
+  const { single, langObj } = buildTextStylePair('', color, fontSize, bold);
   return {
     stateConfig: JSON.stringify({
       '0': { c: color, ism: 1, single, [lang]: single },
@@ -201,6 +182,8 @@ function buildTwoStateTextConfig(lang: string, color: string, fontSize: number, 
     }),
   };
 }
+
+const NUM_COMMON_EXTRAS = `PGEnbl="false" Gain="1" Ofst="0" ActnLock="false" LockMode="var" LockLogic="off" LockStyle="show" ThldEnbl="false" ThldIsVar="false" ThldMaxNum="80" ThldMinNum="20" UpLmtColor="red" LowLmtColor="yellow" WrngTxtEnbl="false" UpLmtTxt="" LowLmtTxt="" IsNoticeEnable="false" NoticeOrderType="before" NoticeType="bit" ActionType="sw" NumVarValue="1" MaxVar="" MinVar="" LockVar="" ThldMaxVar="" ThldMinVar="" NoticeBitVar="" NoticeNumVar=""`;
 
 interface SymbolLibEntry {
   symbolId: string;
@@ -230,9 +213,6 @@ interface SymRecord {
   stateCount: number;
   textContent: string;
   textLocalId: string;
-  textColor: string;
-  fontSize: number;
-  fontWeight: 'bold' | 'normal';
   varBindings: { propName: string; varId: number }[];
 }
 
@@ -265,6 +245,16 @@ export function compileProjectToHwExport(
   const varTypeById = new Map<number, string>();
   let nextVarId = 500;
 
+  const bindSystemVar = (fullName: string, dataType = 'SHORT'): number => {
+    let varId = varIdByFullName.get(fullName);
+    if (varId === undefined) {
+      varId = nextVarId++;
+      varIdByFullName.set(fullName, varId);
+      varTypeById.set(varId, dataType);
+    }
+    return varId;
+  };
+
   const bindTag = (
     tagName?: string
   ): { varId: number; fullName: string; tag: TagDefinition } | undefined => {
@@ -275,23 +265,7 @@ export function compileProjectToHwExport(
       return undefined;
     }
     const fullName = resolveTagFullName(tag, project, options.variableFullNameOverrides);
-    let varId = varIdByFullName.get(fullName);
-    if (varId === undefined) {
-      varId = nextVarId++;
-      varIdByFullName.set(fullName, varId);
-      varTypeById.set(varId, mapHaiwellVarType(tag.dataType));
-    }
-    return { varId, fullName, tag };
-  };
-
-  const bindSystemVar = (fullName: string, dataType = 'SHORT'): number => {
-    let varId = varIdByFullName.get(fullName);
-    if (varId === undefined) {
-      varId = nextVarId++;
-      varIdByFullName.set(fullName, varId);
-      varTypeById.set(varId, dataType);
-    }
-    return varId;
+    return { varId: bindSystemVar(fullName, mapHaiwellVarType(tag.dataType)), fullName, tag };
   };
 
   const symbolLibs = new Map<string, SymbolLibEntry>();
@@ -407,16 +381,7 @@ export function compileProjectToHwExport(
       explicitSeq?: number
     ) => {
       const seq = explicitSeq ?? nextSymDbId++;
-      const single = {
-        t: text,
-        f: 'Arial',
-        s: fontSize,
-        sh: Number((fontSize * 1.33).toFixed(2)),
-        fs: bold ? 'Bold' : 'Regular',
-        u: 0,
-        st: 0,
-        fe: 'Arial',
-      };
+      const { single, langObj } = buildTextStylePair(text, color, fontSize, bold);
       symRecords.push({
         id: seq,
         name: symType,
@@ -428,23 +393,8 @@ export function compileProjectToHwExport(
         md5Config: JSON.stringify(md5Config),
         textConfig: JSON.stringify({ '0': { c: color, ism: 1, single, [lang]: single } }),
         stateCount: Object.keys(md5Config).length,
-        textContent: JSON.stringify({
-          '0': {
-            c: color,
-            t: text,
-            f: 'Arial',
-            s: String(fontSize),
-            sh: String(Number((fontSize * 1.33).toFixed(2))),
-            fs: bold ? 'Bold' : 'Regular',
-            u: '0',
-            st: '0',
-            fe: 'Arial',
-          },
-        }),
+        textContent: JSON.stringify({ '0': langObj }),
         textLocalId: localId,
-        textColor: color,
-        fontSize,
-        fontWeight: bold ? 'bold' : 'normal',
         varBindings,
       });
     };
@@ -599,6 +549,175 @@ export function compileProjectToHwExport(
       );
     };
 
+    const emitBitImageWidget = (
+      w: HmiWidget,
+      surface: ReturnType<typeof resolveWidgetSurfaceContext>,
+      bound: ReturnType<typeof bindTag>,
+      cfg: {
+        symType: 'BitSw' | 'BitLamp';
+        defGId: 'sw006' | 'lamp013';
+        title: string;
+        version: string;
+        varAttrPrefix: 'WrtVar' | 'RdVar';
+        color0: string;
+        color1: string;
+        png0: { base64: string; md5: string };
+        png1: { base64: string; md5: string };
+        iconX: number;
+        iconY: number;
+        iconSize: number;
+        labelX: number;
+        labelY: number;
+        labelW: number;
+        labelH: number;
+        labelAlign: 'left' | 'center' | 'right';
+        defaultFontSize: number;
+        extraAttrs: string;
+      }
+    ) => {
+      const grp = ensureImageGroup(`img_${cfg.defGId}_${cfg.color0.replace('#', '')}`, [
+        { stateKey: '0', color: cfg.color0, png: cfg.png0 },
+        { stateKey: '1', color: cfg.color1, png: cfg.png1 },
+      ]);
+      const seq = nextSymDbId++;
+      const symId = `${cfg.symType}_${seq}`;
+      const hwkey = `${symId}_${seq}`;
+      const sx = (cfg.iconSize / 100).toFixed(6);
+      const sy = (cfg.iconSize / 100).toFixed(6);
+      const varAttrs = bound
+        ? `${cfg.varAttrPrefix}="${xmlEsc(bound.fullName)}" ${cfg.varAttrPrefix}-UseAddr="false" ${cfg.varAttrPrefix}-id="${bound.varId}"`
+        : `${cfg.varAttrPrefix}=""`;
+      const lblColor = pickReadableTextColor(
+        surface.surfaceBg,
+        typeof w.props?.labelColor === 'string'
+          ? w.props.labelColor
+          : typeof w.props?.color === 'string'
+            ? w.props.color
+            : surface.defaultTextColor,
+        3.0
+      );
+      const txtCfg = buildTwoStateTextConfig(lang, lblColor, 10, true);
+      symRecords.push({
+        id: seq,
+        name: cfg.symType,
+        symbolName: symId,
+        hwkey,
+        groupId: grp.groupId,
+        defaultGroupId: cfg.defGId,
+        winId: winDbId,
+        md5Config: JSON.stringify({ '0': cfg.png0.md5, '1': cfg.png1.md5 }),
+        textConfig: txtCfg.stateConfig,
+        stateCount: 2,
+        textContent: txtCfg.contentConfig,
+        textLocalId: 'st',
+        varBindings: bound ? [{ propName: `${cfg.varAttrPrefix}-id`, varId: bound.varId }] : [],
+      });
+      svgElements.push(
+        `<g transform="matrix(${sx},0,0,${sy},${cfg.iconX.toFixed(2)},${cfg.iconY.toFixed(2)})" hw-PowerTime="10" sym-type="${cfg.symType}" v="${cfg.version}" id="${symId}" hwkey="${hwkey}" ${cfg.extraAttrs} ${varAttrs}><hwsymbol id="${hwkey}" newsym="true" defGId="${cfg.defGId}" IsShowSafe="false" IsShowRemoteControl="false" IsShowShortcutKey="false" title="${cfg.title}" title-en="${cfg.title}" name="${cfg.symType}" /><g><g sign="state"><g sign="svg"><image localid="si" x="0" y="0" width="100" height="100" md5file="${cfg.png0.md5}" newsym="true" /></g><g sign="text"><textBlock localid="st" x="0" y="0" width="100" height="100" fill="none" stroke="none" text-color="#000000" text-anchor="center" font-family="Arial" fonten="Arial" font-size="10" sh="13.33" font-weight="normal" font-style="normal" text-decoration="normal" cst="0" /></g></g></g></g>`
+      );
+      const prefSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : cfg.defaultFontSize;
+      addTxtBlock(cfg.labelX, cfg.labelY, cfg.labelW, cfg.labelH, w.label, {
+        color: lblColor,
+        fontSize: fitFontSizeToWidth(w.label, cfg.labelW, prefSize, 8, true),
+        bold: true,
+        align: cfg.labelAlign,
+        bg: surface.surfaceBg,
+      });
+    };
+
+    const emitAnalogDial = (
+      w: HmiWidget,
+      surface: ReturnType<typeof resolveWidgetSurfaceContext>,
+      bound: ReturnType<typeof bindTag>,
+      dllKey: 'HWIstrument3' | 'HWCursor3',
+      hwPoints: number
+    ) => {
+      const headerH = 18;
+      const title = `${w.label}${w.unit ? ` (${w.unit})` : ''}`;
+      addTxtBlock(w.x, w.y, w.width, headerH, title, {
+        color: surface.defaultTextColor,
+        fontSize: fitFontSizeToWidth(title, Math.max(30, w.width - 4), 11, 8, true),
+        bold: true,
+        align: 'center',
+        bg: surface.surfaceBg,
+      });
+      const baseAttrs = `HWMaxValue="${w.max ?? 100}" HWMinValue="${w.min ?? 0}" HWPoints="${hwPoints}" HwLimit="num"`;
+      const extra = bound
+        ? `HWNumVar="${xmlEsc(bound.fullName)}" HWNumVar-id="${bound.varId}" ${baseAttrs}`
+        : baseAttrs;
+      placeDllSymbol(dllKey, dllKey, w.x, w.y + headerH, w.width, Math.max(60, w.height - headerH), {
+        preserveAspect: true,
+        extraAttrs: extra,
+        varBindings: bound ? [{ propName: 'HWNumVar-id', varId: bound.varId }] : [],
+      });
+    };
+
+    const emitValueBox = (
+      w: HmiWidget,
+      bound: ReturnType<typeof bindTag>,
+      cfg: {
+        boxY: number;
+        boxH: number;
+        isString: boolean;
+        isInput: boolean;
+        fill: string;
+        border: string;
+        fg: string;
+        fontSize: number;
+        unitStr: string;
+        decimals: number;
+        numMin: number;
+        numMax: number;
+        displayText: string;
+        title: string;
+      }
+    ) => {
+      const seq = nextSymDbId++;
+      const symType = cfg.isString ? 'TxtShowIput' : 'NumShowIput';
+      const symId = `${symType}_${seq}`;
+      const hwkey = `${symId}_${seq}`;
+      const btn226 = HAIWELL_NATIVE_SYMBOLS.librarySymbols['btn226_0'];
+      const grp = ensureSvgGroup(`btn226_${cfg.fill.replace('#', '')}`, [
+        {
+          stateKey: '0',
+          symbolId: `btn226_${cfg.fill.replace('#', '')}_0`,
+          color: cfg.fill,
+          symbolXml: btn226.symbolXml.replace(/#C7E1F0/gi, cfg.fill),
+        },
+      ]);
+      const bindings = bound
+        ? cfg.isInput
+          ? [
+              { propName: 'RdVar-id', varId: bound.varId },
+              { propName: 'WrtVar-id', varId: bound.varId },
+            ]
+          : [{ propName: 'RdVar-id', varId: bound.varId }]
+        : [];
+      registerTextOnlyRecord(
+        symType,
+        symId,
+        hwkey,
+        grp.groupId,
+        { '0': symbolLibs.get(grp.stateIds['0'])!.md5 },
+        cfg.displayText,
+        cfg.fg,
+        cfg.fontSize,
+        true,
+        'at',
+        bindings,
+        'btn226',
+        seq
+      );
+      const attrs = bound
+        ? cfg.isString
+          ? `IsIput="${cfg.isInput}" DifVar="false" DispLgth="32" TxtAlign="center" TxtColor="${cfg.fg}" HWBackColor="${cfg.fill}" StCt="1" RdVar="${xmlEsc(bound.fullName)}" WrtVar="${cfg.isInput ? xmlEsc(bound.fullName) : ''}" RdVar-UseAddr="false" RdVar-id="${bound.varId}"${cfg.isInput ? ` WrtVar-UseAddr="false" WrtVar-id="${bound.varId}"` : ''}`
+          : `SignDisp="true" IsPwdDisp="false" KilobitDisp="false" IsIput="${cfg.isInput}" ShowLeftTag="false" ShowRightTag="${Boolean(cfg.unitStr)}" DifVar="false" LeftTag="" RightTag="${xmlEsc(cfg.unitStr)}" NumHex="10" IntNum="6" DcmPls="${cfg.decimals}" HwLimit="num" IputMaxVal="${cfg.numMax}" MaxValConvert="${cfg.numMax}" IputMinVal="${cfg.numMin}" MinValConvert="${cfg.numMin}" Font="" TxtAlign="center" TxtColor="${cfg.fg}" HWBackColor="${cfg.fill}" StCt="1" ${NUM_COMMON_EXTRAS} RdVar="${xmlEsc(bound.fullName)}" WrtVar="${cfg.isInput ? xmlEsc(bound.fullName) : ''}" RdVar-UseAddr="false" RdVar-id="${bound.varId}"${cfg.isInput ? ` WrtVar-UseAddr="false" WrtVar-id="${bound.varId}"` : ''}`
+        : `SignDisp="true" IsIput="false" DcmPls="${cfg.decimals}" HwLimit="num" IputMaxVal="${cfg.numMax}" MaxValConvert="${cfg.numMax}" IputMinVal="${cfg.numMin}" MinValConvert="${cfg.numMin}" TxtAlign="center" TxtColor="${cfg.fg}" HWBackColor="${cfg.fill}" StCt="1" ${NUM_COMMON_EXTRAS} RdVar=""`;
+      svgElements.push(
+        `<g transform="matrix(1,0,0,1,${w.x},${cfg.boxY})" hw-PowerTime="10" sym-type="${symType}" v="0.4" id="${symId}" hwkey="${hwkey}" ${attrs}><hwsymbol id="${hwkey}" newsym="true" defGId="btn226" title="${cfg.title}" name="${symType}" /><g><g sign="state"><g sign="svg"><g><rect x="0" y="0" rx="4" ry="4" width="${w.width}" height="${cfg.boxH}" stroke="${cfg.border}" stroke-width="1.5" fill="${cfg.fill}" /></g></g><g sign="text"><textBlock localid="at" x="0" y="0" width="${w.width}" height="${cfg.boxH}" fill="none" stroke="none" text-color="${cfg.fg}" text-anchor="center" vertical-align="milldle" font-family="Arial" fonten="Arial" font-size="${cfg.fontSize}" sh="${(cfg.fontSize * 1.33).toFixed(2)}" font-weight="bold">${xmlEsc(cfg.displayText)}</textBlock></g></g></g></g>`
+      );
+    };
+
     // Render pipes underneath widgets
     for (const pipe of screen.pipes ?? []) {
       const boundFlow = bindTag(pipe.flowTagName);
@@ -660,21 +779,7 @@ export function compileProjectToHwExport(
       // 1. GROUP_PANEL -> Flat industrial card with surface-matched header text
       if (w.type === 'GROUP_PANEL') {
         const panelCols = getGroupPanelColors(w, screenTheme);
-        if (panelCols.isDarkBar) {
-          addFlatRectShape(w.x, w.y, w.width, w.height, panelCols.bodyBg, panelCols.border, 2);
-          if (w.label) {
-            const availW = computeBannerTitleAvailableWidth(screen, w);
-            const prefSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 14;
-            const fittedSize = fitFontSizeToWidth(w.label, availW, prefSize, 9, true);
-            addTxtBlock(w.x + 14, w.y + Math.max(6, Math.round((w.height - 22) / 2)), availW, 22, w.label, {
-              color: panelCols.headerText,
-              fontSize: fittedSize,
-              bold: true,
-              align: 'left',
-              bg: panelCols.bodyBg,
-            });
-          }
-        } else if (w.props?.theme === 'light_banner') {
+        if (panelCols.isDarkBar || w.props?.theme === 'light_banner') {
           addFlatRectShape(w.x, w.y, w.width, w.height, panelCols.bodyBg, panelCols.border, 2);
           if (w.label) {
             const availW = computeBannerTitleAvailableWidth(screen, w);
@@ -807,62 +912,27 @@ export function compileProjectToHwExport(
       // 3. BIT_BUTTON -> Native Haiwell <SymbolType>image</SymbolType> BitSw with bounds-safe caption
       if (w.type === 'BIT_BUTTON') {
         const pal = getPushbuttonPalette(w.visualRole);
-        const png0 = generatePushbuttonPng(pal.state0, false, 96);
-        const png1 = generatePushbuttonPng(pal.state1, true, 96);
-        const grp = ensureImageGroup(`img_sw006_${pal.state0.replace('#', '')}`, [
-          { stateKey: '0', color: pal.state0, png: png0 },
-          { stateKey: '1', color: pal.state1, png: png1 },
-        ]);
-
-        const seq = nextSymDbId++;
-        const symId = `BitSw_${seq}`;
-        const hwkey = `${symId}_${seq}`;
         const geom = computeBitButtonGeometry(w);
-        const sx = (geom.iconSize / 100).toFixed(6);
-        const sy = (geom.iconSize / 100).toFixed(6);
-        const wrtAttrs = bound
-          ? `WrtVar="${xmlEsc(bound.fullName)}" WrtVar-UseAddr="false" WrtVar-id="${bound.varId}"`
-          : `WrtVar=""`;
-        const lblColor = pickReadableTextColor(
-          surface.surfaceBg,
-          typeof w.props?.labelColor === 'string'
-            ? w.props.labelColor
-            : typeof w.props?.color === 'string'
-              ? w.props.color
-              : surface.defaultTextColor,
-          3.0
-        );
-        const txtCfg = buildTwoStateTextConfig(lang, lblColor, 10, true);
-
-        symRecords.push({
-          id: seq,
-          name: 'BitSw',
-          symbolName: symId,
-          hwkey,
-          groupId: grp.groupId,
-          defaultGroupId: 'sw006',
-          winId: winDbId,
-          md5Config: JSON.stringify({ '0': png0.md5, '1': png1.md5 }),
-          textConfig: txtCfg.stateConfig,
-          stateCount: 2,
-          textContent: txtCfg.contentConfig,
-          textLocalId: 'st',
-          textColor: lblColor,
-          fontSize: 10,
-          fontWeight: 'bold',
-          varBindings: bound ? [{ propName: 'WrtVar-id', varId: bound.varId }] : [],
-        });
-
-        svgElements.push(
-          `<g transform="matrix(${sx},0,0,${sy},${geom.iconX.toFixed(2)},${geom.iconY.toFixed(2)})" hw-PowerTime="10" sym-type="BitSw" v="0.1" id="${symId}" hwkey="${hwkey}" RvrsSt="false" DifVar="false" ActnLock="false" LockMode="var" LockExpress-Express="" LockExpress-Enable="false" LockLogic="off" LockStyle="show" StCt="2" ActnType="sw" ActnEff="false" WhthCnfrmBox="false" CnfrmType="all" UseMiniTime="false" MiniTime="3.0" UseDisplayTime="true" DisplayLocal="up_down" IsNoticeEnable="false" NoticeOrderType="before" NoticeType="bit" ActionType="sw" NumVarValue="1" ${wrtAttrs}><hwsymbol id="${hwkey}" newsym="true" defGId="sw006" IsShowSafe="false" IsShowRemoteControl="false" IsShowShortcutKey="false" title="Bit switch" title-en="Bit switch" name="BitSw" /><g><g sign="state"><g sign="svg"><image localid="si" x="0" y="0" width="100" height="100" md5file="${png0.md5}" newsym="true" /></g><g sign="text"><textBlock localid="st" x="0" y="0" width="100" height="100" fill="none" stroke="none" text-color="#000000" text-anchor="center" font-family="Arial" fonten="Arial" font-size="10" sh="13.33" font-weight="normal" font-style="normal" text-decoration="normal" cst="0" /></g></g></g></g>`
-        );
-        const prefSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 10;
-        addTxtBlock(geom.labelX, geom.labelY, geom.labelW, geom.labelH, w.label, {
-          color: lblColor,
-          fontSize: fitFontSizeToWidth(w.label, geom.labelW, prefSize, 8, true),
-          bold: true,
-          align: geom.labelAlign,
-          bg: surface.surfaceBg,
+        emitBitImageWidget(w, surface, bound, {
+          symType: 'BitSw',
+          defGId: 'sw006',
+          title: 'Bit switch',
+          version: '0.1',
+          varAttrPrefix: 'WrtVar',
+          color0: pal.state0,
+          color1: pal.state1,
+          png0: generatePushbuttonPng(pal.state0, false, 96),
+          png1: generatePushbuttonPng(pal.state1, true, 96),
+          iconX: geom.iconX,
+          iconY: geom.iconY,
+          iconSize: geom.iconSize,
+          labelX: geom.labelX,
+          labelY: geom.labelY,
+          labelW: geom.labelW,
+          labelH: geom.labelH,
+          labelAlign: geom.labelAlign,
+          defaultFontSize: 10,
+          extraAttrs: 'RvrsSt="false" DifVar="false" ActnLock="false" LockMode="var" LockExpress-Express="" LockExpress-Enable="false" LockLogic="off" LockStyle="show" StCt="2" ActnType="sw" ActnEff="false" WhthCnfrmBox="false" CnfrmType="all" UseMiniTime="false" MiniTime="3.0" UseDisplayTime="true" DisplayLocal="up_down" IsNoticeEnable="false" NoticeOrderType="before" NoticeType="bit" ActionType="sw" NumVarValue="1"',
         });
         continue;
       }
@@ -871,109 +941,40 @@ export function compileProjectToHwExport(
       if (w.type === 'BIT_LAMP') {
         const offHex = w.visualRole === 'DANGER_ACTION' ? '#DC2626' : '#64748B';
         const onHex = '#22C55E';
-        const png0 = generateLedLampPng(offHex, false, 96);
-        const png1 = generateLedLampPng(onHex, true, 96);
-        const grp = ensureImageGroup(`img_lamp013_${offHex.replace('#', '')}`, [
-          { stateKey: '0', color: offHex, png: png0 },
-          { stateKey: '1', color: onHex, png: png1 },
-        ]);
-
-        const seq = nextSymDbId++;
-        const symId = `BitLamp_${seq}`;
-        const hwkey = `${symId}_${seq}`;
         const geom = computeBitLampGeometry(w);
-        const sx = (geom.ledSize / 100).toFixed(6);
-        const sy = (geom.ledSize / 100).toFixed(6);
-        const rdAttrs = bound
-          ? `RdVar="${xmlEsc(bound.fullName)}" RdVar-UseAddr="false" RdVar-id="${bound.varId}"`
-          : `RdVar=""`;
-        const lblColor = pickReadableTextColor(
-          surface.surfaceBg,
-          typeof w.props?.labelColor === 'string'
-            ? w.props.labelColor
-            : typeof w.props?.color === 'string'
-              ? w.props.color
-              : surface.defaultTextColor,
-          3.0
-        );
-        const txtCfg = buildTwoStateTextConfig(lang, lblColor, 10, true);
-
-        symRecords.push({
-          id: seq,
-          name: 'BitLamp',
-          symbolName: symId,
-          hwkey,
-          groupId: grp.groupId,
-          defaultGroupId: 'lamp013',
-          winId: winDbId,
-          md5Config: JSON.stringify({ '0': png0.md5, '1': png1.md5 }),
-          textConfig: txtCfg.stateConfig,
-          stateCount: 2,
-          textContent: txtCfg.contentConfig,
-          textLocalId: 'st',
-          textColor: lblColor,
-          fontSize: 10,
-          fontWeight: 'bold',
-          varBindings: bound ? [{ propName: 'RdVar-id', varId: bound.varId }] : [],
-        });
-
-        const rvrsSt = w.props?.invertDisplay ? 'true' : 'false';
-        svgElements.push(
-          `<g transform="matrix(${sx},0,0,${sy},${geom.ledX.toFixed(2)},${geom.ledY.toFixed(2)})" hw-PowerTime="10" sym-type="BitLamp" v="0.4" id="${symId}" hwkey="${hwkey}" RvrsSt="${rvrsSt}" StCt="2" Model="none" Type="on" IsOFFCtrl="false" FrqTime="1000" EnblExps="" ${rdAttrs}><hwsymbol id="${hwkey}" newsym="true" defGId="lamp013" IsShowSafe="false" IsShowRemoteControl="false" IsShowShortcutKey="false" title="Bit lamp" title-en="Bit lamp" name="BitLamp" /><g><g sign="state"><g sign="svg"><image localid="si" x="0" y="0" width="100" height="100" md5file="${png0.md5}" newsym="true" /></g><g sign="text"><textBlock localid="st" x="0" y="0" width="100" height="100" fill="none" stroke="none" text-color="#000000" text-anchor="center" font-family="Arial" fonten="Arial" font-size="10" sh="13.33" font-weight="normal" font-style="normal" text-decoration="normal" cst="0" /></g></g></g></g>`
-        );
-
-        const prefSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : geom.horizontal ? 11 : 10;
-        addTxtBlock(geom.labelX, geom.labelY, geom.labelW, geom.labelH, w.label, {
-          color: lblColor,
-          fontSize: fitFontSizeToWidth(w.label, geom.labelW, prefSize, 8, true),
-          bold: true,
-          align: geom.labelAlign,
-          bg: surface.surfaceBg,
+        emitBitImageWidget(w, surface, bound, {
+          symType: 'BitLamp',
+          defGId: 'lamp013',
+          title: 'Bit lamp',
+          version: '0.4',
+          varAttrPrefix: 'RdVar',
+          color0: offHex,
+          color1: onHex,
+          png0: generateLedLampPng(offHex, false, 96),
+          png1: generateLedLampPng(onHex, true, 96),
+          iconX: geom.ledX,
+          iconY: geom.ledY,
+          iconSize: geom.ledSize,
+          labelX: geom.labelX,
+          labelY: geom.labelY,
+          labelW: geom.labelW,
+          labelH: geom.labelH,
+          labelAlign: geom.labelAlign,
+          defaultFontSize: geom.horizontal ? 11 : 10,
+          extraAttrs: `RvrsSt="${w.props?.invertDisplay ? 'true' : 'false'}" StCt="2" Model="none" Type="on" IsOFFCtrl="false" FrqTime="1000" EnblExps=""`,
         });
         continue;
       }
 
       // 5. GAUGE -> Real Haiwell HWIstrument3 circular dial gauge
       if (w.type === 'GAUGE') {
-        const headerH = 18;
-        const gaugeTitle = `${w.label}${w.unit ? ` (${w.unit})` : ''}`;
-        addTxtBlock(w.x, w.y, w.width, headerH, gaugeTitle, {
-          color: surface.defaultTextColor,
-          fontSize: fitFontSizeToWidth(gaugeTitle, Math.max(30, w.width - 4), 11, 8, true),
-          bold: true,
-          align: 'center',
-          bg: surface.surfaceBg,
-        });
-        const extra = bound
-          ? `HWNumVar="${xmlEsc(bound.fullName)}" HWNumVar-id="${bound.varId}" HWMaxValue="${w.max ?? 100}" HWMinValue="${w.min ?? 0}" HWPoints="${w.precision ?? 1}" HwLimit="num"`
-          : `HWMaxValue="${w.max ?? 100}" HWMinValue="${w.min ?? 0}" HWPoints="${w.precision ?? 1}" HwLimit="num"`;
-        placeDllSymbol('HWIstrument3', 'HWIstrument3', w.x, w.y + headerH, w.width, Math.max(60, w.height - headerH), {
-          preserveAspect: true,
-          extraAttrs: extra,
-          varBindings: bound ? [{ propName: 'HWNumVar-id', varId: bound.varId }] : [],
-        });
+        emitAnalogDial(w, surface, bound, 'HWIstrument3', w.precision ?? 1);
         continue;
       }
 
       // 6. BAR_GRAPH -> Real Haiwell HWCursor3 vertical level bar
       if (w.type === 'BAR_GRAPH') {
-        const headerH = 18;
-        const barTitle = `${w.label}${w.unit ? ` (${w.unit})` : ''}`;
-        addTxtBlock(w.x, w.y, w.width, headerH, barTitle, {
-          color: surface.defaultTextColor,
-          fontSize: fitFontSizeToWidth(barTitle, Math.max(30, w.width - 4), 11, 8, true),
-          bold: true,
-          align: 'center',
-          bg: surface.surfaceBg,
-        });
-        const extra = bound
-          ? `HWNumVar="${xmlEsc(bound.fullName)}" HWNumVar-id="${bound.varId}" HWMaxValue="${w.max ?? 100}" HWMinValue="${w.min ?? 0}" HWPoints="0" HwLimit="num"`
-          : `HWMaxValue="${w.max ?? 100}" HWMinValue="${w.min ?? 0}" HWPoints="0" HwLimit="num"`;
-        placeDllSymbol('HWCursor3', 'HWCursor3', w.x, w.y + headerH, w.width, Math.max(60, w.height - headerH), {
-          preserveAspect: true,
-          extraAttrs: extra,
-          varBindings: bound ? [{ propName: 'HWNumVar-id', varId: bound.varId }] : [],
-        });
+        emitAnalogDial(w, surface, bound, 'HWCursor3', 0);
         continue;
       }
 
@@ -1179,47 +1180,24 @@ export function compileProjectToHwExport(
         });
 
         const isString = bound?.tag.dataType === 'STRING';
-        const seq = nextSymDbId++;
-        const symType = isString ? 'TxtShowIput' : 'NumShowIput';
-        const symId = `${symType}_${seq}`;
-        const hwkey = `${symId}_${seq}`;
         const stateText = bound ? String(bound.tag.currentValue) : '0';
         const heightCapped = Math.max(8, Math.min(12, Math.floor((pillH - 4) * 0.68)));
-        const pillFontSize = fitFontSizeToWidth(stateText, Math.max(24, w.width - 8), heightCapped, 8, true);
-        const btn226 = HAIWELL_NATIVE_SYMBOLS.librarySymbols['btn226_0'];
-        const grp = ensureSvgGroup(`btn226_${pillBg.replace('#', '')}`, [
-          {
-            stateKey: '0',
-            symbolId: `btn226_${pillBg.replace('#', '')}_0`,
-            color: pillBg,
-            symbolXml: btn226.symbolXml.replace(/#C7E1F0/gi, pillBg),
-          },
-        ]);
-        const bindings = bound ? [{ propName: 'RdVar-id', varId: bound.varId }] : [];
-        registerTextOnlyRecord(
-          symType,
-          symId,
-          hwkey,
-          grp.groupId,
-          { '0': symbolLibs.get(grp.stateIds['0'])!.md5 },
-          stateText,
-          pillFg,
-          pillFontSize,
-          true,
-          'at',
-          bindings,
-          'btn226',
-          seq
-        );
-        const numExtras = `PGEnbl="false" Gain="1" Ofst="0" ActnLock="false" LockMode="var" LockLogic="off" LockStyle="show" ThldEnbl="false" ThldIsVar="false" ThldMaxNum="80" ThldMinNum="20" UpLmtColor="red" LowLmtColor="yellow" WrngTxtEnbl="false" UpLmtTxt="" LowLmtTxt="" IsNoticeEnable="false" NoticeOrderType="before" NoticeType="bit" ActionType="sw" NumVarValue="1" MaxVar="" MinVar="" LockVar="" ThldMaxVar="" ThldMinVar="" NoticeBitVar="" NoticeNumVar=""`;
-        const attrs = bound
-          ? isString
-            ? `IsIput="false" DifVar="false" DispLgth="32" TxtAlign="center" TxtColor="${pillFg}" HWBackColor="${pillBg}" StCt="1" RdVar="${xmlEsc(bound.fullName)}" WrtVar="" RdVar-UseAddr="false" RdVar-id="${bound.varId}"`
-            : `SignDisp="true" IsPwdDisp="false" KilobitDisp="false" IsIput="false" ShowLeftTag="false" ShowRightTag="false" DifVar="false" LeftTag="" RightTag="" NumHex="10" IntNum="6" DcmPls="0" HwLimit="num" IputMaxVal="65535" MaxValConvert="65535" IputMinVal="0" MinValConvert="0" Font="" TxtAlign="center" TxtColor="${pillFg}" HWBackColor="${pillBg}" StCt="1" ${numExtras} RdVar="${xmlEsc(bound.fullName)}" WrtVar="" RdVar-UseAddr="false" RdVar-id="${bound.varId}"`
-          : `SignDisp="true" IsIput="false" DcmPls="0" HwLimit="num" IputMaxVal="65535" MaxValConvert="65535" IputMinVal="0" MinValConvert="0" TxtAlign="center" TxtColor="${pillFg}" HWBackColor="${pillBg}" StCt="1" ${numExtras} RdVar=""`;
-        svgElements.push(
-          `<g transform="matrix(1,0,0,1,${w.x},${pillY})" hw-PowerTime="10" sym-type="${symType}" v="0.4" id="${symId}" hwkey="${hwkey}" ${attrs}><hwsymbol id="${hwkey}" newsym="true" defGId="btn226" title="State indicator" name="${symType}" /><g><g sign="state"><g sign="svg"><g><rect x="0" y="0" rx="4" ry="4" width="${w.width}" height="${pillH}" stroke="${cardCols.border}" stroke-width="1.5" fill="${pillBg}" /></g></g><g sign="text"><textBlock localid="at" x="0" y="0" width="${w.width}" height="${pillH}" fill="none" stroke="none" text-color="${pillFg}" text-anchor="center" vertical-align="milldle" font-family="Arial" fonten="Arial" font-size="${pillFontSize}" sh="${(pillFontSize * 1.33).toFixed(2)}" font-weight="bold">${xmlEsc(stateText)}</textBlock></g></g></g></g>`
-        );
+        emitValueBox(w, bound, {
+          boxY: pillY,
+          boxH: pillH,
+          isString,
+          isInput: false,
+          fill: pillBg,
+          border: cardCols.border,
+          fg: pillFg,
+          fontSize: fitFontSizeToWidth(stateText, Math.max(24, w.width - 8), heightCapped, 8, true),
+          unitStr: '',
+          decimals: 0,
+          numMin: 0,
+          numMax: 65535,
+          displayText: stateText,
+          title: 'State indicator',
+        });
         continue;
       }
 
@@ -1319,13 +1297,8 @@ export function compileProjectToHwExport(
         bg: surface.surfaceBg,
       });
 
-      const seq = nextSymDbId++;
-      const symType = isString ? 'TxtShowIput' : 'NumShowIput';
-      const symId = `${symType}_${seq}`;
-      const hwkey = `${symId}_${seq}`;
       const cardCols = getRoleCardColors(w.visualRole, screenTheme);
       const cardFill = normalizeHexColor(typeof w.props?.backgroundColor === 'string' ? w.props.backgroundColor : undefined) ?? cardCols.fill;
-      const cardBorder = cardCols.border;
       const valueColor = pickReadableTextColor(
         cardFill,
         typeof w.props?.color === 'string' ? w.props.color : cardCols.valueColor,
@@ -1334,52 +1307,25 @@ export function compileProjectToHwExport(
       const prefValSize = w.visualRole === 'KPI_HERO' ? 14 : 12;
       const heightCappedValSize = Math.max(8, Math.min(prefValSize, Math.floor((boxH - 4) * 0.68)));
       const sampleValStr = isString ? '---' : `0000${unitStr ? ` ${unitStr}` : ''}`;
-      const valFontSize = fitFontSizeToWidth(sampleValStr, Math.max(24, w.width - 10), heightCappedValSize, 8, true);
-      const btn226 = HAIWELL_NATIVE_SYMBOLS.librarySymbols['btn226_0'];
-      const grp = ensureSvgGroup(`btn226_${cardFill.replace('#', '')}`, [
-        {
-          stateKey: '0',
-          symbolId: `btn226_${cardFill.replace('#', '')}_0`,
-          color: cardFill,
-          symbolXml: btn226.symbolXml.replace(/#C7E1F0/gi, cardFill),
-        },
-      ]);
-      const bindings = bound
-        ? isInput
-          ? [
-              { propName: 'RdVar-id', varId: bound.varId },
-              { propName: 'WrtVar-id', varId: bound.varId },
-            ]
-          : [{ propName: 'RdVar-id', varId: bound.varId }]
-        : [];
-      registerTextOnlyRecord(
-        symType,
-        symId,
-        hwkey,
-        grp.groupId,
-        { '0': symbolLibs.get(grp.stateIds['0'])!.md5 },
-        isString ? '---' : `0${unitStr ? ` ${unitStr}` : ''}`,
-        valueColor,
-        valFontSize,
-        true,
-        'at',
-        bindings,
-        'btn226',
-        seq
-      );
       const numMin = w.min ?? (bound?.tag.dataType === 'UINT16' || bound?.tag.dataType === 'UINT32' ? 0 : -32768);
       const rawNumMax = w.max ?? (bound?.tag.dataType === 'UINT16' || bound?.tag.dataType === 'UINT32' ? 65535 : 32767);
       const numMax = rawNumMax > numMin ? rawNumMax : numMin + 100;
-      const numCommonExtras = `PGEnbl="false" Gain="1" Ofst="0" ActnLock="false" LockMode="var" LockLogic="off" LockStyle="show" ThldEnbl="false" ThldIsVar="false" ThldMaxNum="80" ThldMinNum="20" UpLmtColor="red" LowLmtColor="yellow" WrngTxtEnbl="false" UpLmtTxt="" LowLmtTxt="" IsNoticeEnable="false" NoticeOrderType="before" NoticeType="bit" ActionType="sw" NumVarValue="1" MaxVar="" MinVar="" LockVar="" ThldMaxVar="" ThldMinVar="" NoticeBitVar="" NoticeNumVar=""`;
-      const attrs = bound
-        ? isString
-          ? `IsIput="${isInput}" DifVar="false" DispLgth="32" TxtAlign="center" TxtColor="${valueColor}" HWBackColor="${cardFill}" StCt="1" RdVar="${xmlEsc(bound.fullName)}" WrtVar="${isInput ? xmlEsc(bound.fullName) : ''}" RdVar-UseAddr="false" RdVar-id="${bound.varId}"${isInput ? ` WrtVar-UseAddr="false" WrtVar-id="${bound.varId}"` : ''}`
-          : `SignDisp="true" IsPwdDisp="false" KilobitDisp="false" IsIput="${isInput}" ShowLeftTag="false" ShowRightTag="${Boolean(unitStr)}" DifVar="false" LeftTag="" RightTag="${xmlEsc(unitStr)}" NumHex="10" IntNum="6" DcmPls="${decimals}" HwLimit="num" IputMaxVal="${numMax}" MaxValConvert="${numMax}" IputMinVal="${numMin}" MinValConvert="${numMin}" Font="" TxtAlign="center" TxtColor="${valueColor}" HWBackColor="${cardFill}" StCt="1" ${numCommonExtras} RdVar="${xmlEsc(bound.fullName)}" WrtVar="${isInput ? xmlEsc(bound.fullName) : ''}" RdVar-UseAddr="false" RdVar-id="${bound.varId}"${isInput ? ` WrtVar-UseAddr="false" WrtVar-id="${bound.varId}"` : ''}`
-        : `SignDisp="true" IsIput="false" DcmPls="${decimals}" HwLimit="num" IputMaxVal="${numMax}" MaxValConvert="${numMax}" IputMinVal="${numMin}" MinValConvert="${numMin}" TxtAlign="center" TxtColor="${valueColor}" HWBackColor="${cardFill}" StCt="1" ${numCommonExtras} RdVar=""`;
-      // Use identity 1:1 matrix with explicit pixel width/height so font glyphs are never non-uniformly stretched
-      svgElements.push(
-        `<g transform="matrix(1,0,0,1,${w.x},${boxY})" hw-PowerTime="10" sym-type="${symType}" v="0.4" id="${symId}" hwkey="${hwkey}" ${attrs}><hwsymbol id="${hwkey}" newsym="true" defGId="btn226" title="Numeric input/display" name="${symType}" /><g><g sign="state"><g sign="svg"><g><rect x="0" y="0" rx="4" ry="4" width="${w.width}" height="${boxH}" stroke="${cardBorder}" stroke-width="1.5" fill="${cardFill}" /></g></g><g sign="text"><textBlock localid="at" x="0" y="0" width="${w.width}" height="${boxH}" fill="none" stroke="none" text-color="${valueColor}" text-anchor="center" vertical-align="milldle" font-family="Arial" fonten="Arial" font-size="${valFontSize}" sh="${(valFontSize * 1.33).toFixed(2)}" font-weight="bold">${isString ? '---' : `0${unitStr ? ` ${xmlEsc(unitStr)}` : ''}`}</textBlock></g></g></g></g>`
-      );
+      emitValueBox(w, bound, {
+        boxY,
+        boxH,
+        isString,
+        isInput,
+        fill: cardFill,
+        border: cardCols.border,
+        fg: valueColor,
+        fontSize: fitFontSizeToWidth(sampleValStr, Math.max(24, w.width - 10), heightCappedValSize, 8, true),
+        unitStr,
+        decimals,
+        numMin,
+        numMax,
+        displayText: isString ? '---' : `0${unitStr ? ` ${unitStr}` : ''}`,
+        title: 'Numeric input/display',
+      });
     }
 
     const rawSvg = `<svg width="${screen.width}" height="${screen.height}" version="1.1" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:PerfectSVG="http://www.perfectsvg.com/PerfectSVG" xml:space="preserve" lngtag="${lang}" isupdate="false" xmlns="http://www.w3.org/2000/svg"><defs><marker viewBox="0 0 3 3" refX="4.5" refY="0" overflow="visible" id="arrow2" fillShadow="true" fill="#000000" orient="auto" markerUnits="strokeWidth"><path stroke-width="0.22" d="M 2 1 L 0 0 L 2 -1 L 2 1 " transform="scale(4.5) " /></marker></defs>${svgElements.join('')}</svg>`;
@@ -1440,14 +1386,20 @@ export function compileProjectToHwExport(
       </SerializableDictionary>`);
   });
 
-  const dicFontUseXml = symRecords
-    .map(
-      (s, idx) => `      <SerializableDictionary>
-        <key>
-          <string>${xmlEsc(s.hwkey)}</string>
-        </key>
-        <value>
-          <ArrayOfProjectFontUse>
+  const dictXml = <T>(items: T[], keyXml: (item: T, idx: number) => string, valXml: (item: T, idx: number) => string): string =>
+    items
+      .map(
+        (item, idx) =>
+          `      <SerializableDictionary>\n        <key>\n          ${keyXml(item, idx)}\n        </key>\n        <value>\n${valXml(item, idx)}\n        </value>\n      </SerializableDictionary>`
+      )
+      .join('\n');
+  const strKey = (v: string) => `<string>${xmlEsc(v)}</string>`;
+  const intKey = (v: number) => `<int>${v}</int>`;
+
+  const dicFontUseXml = dictXml(
+    symRecords,
+    (s) => strKey(s.hwkey),
+    (s, idx) => `          <ArrayOfProjectFontUse>
             <projectFontUse>
               <ID>${3000 + idx}</ID>
               <ClassifyId>0</ClassifyId>
@@ -1459,14 +1411,13 @@ export function compileProjectToHwExport(
               <SymbolPropName>StCt_0</SymbolPropName>
               <SymbolTextLocalId>${s.textLocalId}</SymbolTextLocalId>
             </projectFontUse>
-          </ArrayOfProjectFontUse>
-        </value>
-      </SerializableDictionary>`
-    )
-    .join('\n');
+          </ArrayOfProjectFontUse>`
+  );
 
-  const dicSymXml = symRecords
-    .map((s) => {
+  const dicSymXml = dictXml(
+    symRecords,
+    (s) => strKey(s.hwkey),
+    (s) => {
       const varUsingXml =
         s.varBindings.length > 0
           ? `\n            <SymbolVariableUsing>${xmlEsc(
@@ -1480,12 +1431,7 @@ export function compileProjectToHwExport(
               )
             )}</SymbolVariableUsing>`
           : '';
-      return `      <SerializableDictionary>
-        <key>
-          <string>${xmlEsc(s.hwkey)}</string>
-        </key>
-        <value>
-          <ProjectSymbol>
+      return `          <ProjectSymbol>
             <ID>${s.id}</ID>
             <Name>${xmlEsc(s.name)}</Name>
             <ClassifyId>0</ClassifyId>
@@ -1500,20 +1446,14 @@ export function compileProjectToHwExport(
             <DefaultGroupId>${xmlEsc(s.defaultGroupId)}</DefaultGroupId>
             <StateCount>${s.stateCount}</StateCount>${varUsingXml}
             <IsPublicWindow>0</IsPublicWindow>
-          </ProjectSymbol>
-        </value>
-      </SerializableDictionary>`;
-    })
-    .join('\n');
+          </ProjectSymbol>`;
+    }
+  );
 
-  const dicSymGrpLibXml = Array.from(symbolGroups.values())
-    .map(
-      (g, idx) => `      <SerializableDictionary>
-        <key>
-          <string>${xmlEsc(g.groupId)}</string>
-        </key>
-        <value>
-          <ProjectSymbolGroupLibrary>
+  const dicSymGrpLibXml = dictXml(
+    Array.from(symbolGroups.values()),
+    (g) => strKey(g.groupId),
+    (g, idx) => `          <ProjectSymbolGroupLibrary>
             <ID>${idx + 1}</ID>
             <ClassifyId>0</ClassifyId>
             <SymbolGroupId>${xmlEsc(g.groupId)}</SymbolGroupId>
@@ -1529,44 +1469,29 @@ export function compileProjectToHwExport(
             }</DefaultDisplaySetting>
             <StateCount>${Object.keys(g.stateIds).length}</StateCount>
             <SymbolType>${g.symbolType}</SymbolType>
-          </ProjectSymbolGroupLibrary>
-        </value>
-      </SerializableDictionary>`
-    )
-    .join('\n');
+          </ProjectSymbolGroupLibrary>`
+  );
 
-  const dicSymLibXml = Array.from(symbolLibs.values())
-    .map(
-      (lib, idx) => `      <SerializableDictionary>
-        <key>
-          <string>${xmlEsc(lib.symbolId)}</string>
-        </key>
-        <value>
-          <ProjectSymbolLibrary>
+  const dicSymLibXml = dictXml(
+    Array.from(symbolLibs.values()),
+    (lib) => strKey(lib.symbolId),
+    (lib, idx) => `          <ProjectSymbolLibrary>
             <ID>${idx + 1}</ID>
             <ClassifyId>0</ClassifyId>
             <SymbolId>${xmlEsc(lib.symbolId)}</SymbolId>
             <SymbolType>${lib.symbolType}</SymbolType>
             <PicMd5>${lib.md5}</PicMd5>${lib.symbolType === 'svg' && lib.symbolXml ? `\n            <SymbolXml>${xmlEsc(lib.symbolXml)}</SymbolXml>` : ''}
-          </ProjectSymbolLibrary>
-        </value>
-      </SerializableDictionary>`
-    )
-    .join('\n');
+          </ProjectSymbolLibrary>`
+  );
 
   // Dynamic runtime widgets (NumShowIput, TxtShowIput, Clock4, HWClock4) must NEVER be emitted into
   // ProjectSymbolText with a non-null TextLocalId; otherwise Haiwell's returnProjectLang overwrites
   // live values back to design-time placeholders ("0 pcs", "---", "00:00:00") on every screen switch.
   const DYNAMIC_LANG_EXCLUDED_RE = /^(?:NumShowIput|TxtShowIput|Clock4|HWClock4)_/;
-  const dicSymTxtXml = symRecords
-    .filter((s) => !DYNAMIC_LANG_EXCLUDED_RE.test(s.hwkey))
-    .map(
-      (s, idx) => `      <SerializableDictionary>
-        <key>
-          <string>${xmlEsc(s.hwkey)}</string>
-        </key>
-        <value>
-          <ArrayOfProjectSymbolText>
+  const dicSymTxtXml = dictXml(
+    symRecords.filter((s) => !DYNAMIC_LANG_EXCLUDED_RE.test(s.hwkey)),
+    (s) => strKey(s.hwkey),
+    (s, idx) => `          <ArrayOfProjectSymbolText>
             <ProjectSymbolText>
               <ID>${2000 + idx}</ID>
               <ClassifyId>0</ClassifyId>
@@ -1577,20 +1502,13 @@ export function compileProjectToHwExport(
               <TextLocalId>${s.textLocalId}</TextLocalId>
               <IsPublicWindow>0</IsPublicWindow>
             </ProjectSymbolText>
-          </ArrayOfProjectSymbolText>
-        </value>
-      </SerializableDictionary>`
-    )
-    .join('\n');
+          </ArrayOfProjectSymbolText>`
+  );
 
-  const dicSymPicXml = Array.from(pictures.values())
-    .map(
-      (p) => `      <SerializableDictionary>
-        <key>
-          <string>${p.md5}</string>
-        </key>
-        <value>
-          <windowDocumentPicture>
+  const dicSymPicXml = dictXml(
+    Array.from(pictures.values()),
+    (p) => `<string>${p.md5}</string>`,
+    (p) => `          <windowDocumentPicture>
             <ID>${p.id}</ID>
             <ClassifyId>0</ClassifyId>
             <HwSys>0</HwSys>
@@ -1598,47 +1516,25 @@ export function compileProjectToHwExport(
             <PicPath />
             <PicFileName />
             <SourcePicture>${p.base64}</SourcePicture>
-          </windowDocumentPicture>
-        </value>
-      </SerializableDictionary>`
-    )
-    .join('\n');
+          </windowDocumentPicture>`
+  );
 
-  const dicVarNameIdXml = Array.from(varIdByFullName.entries())
-    .map(
-      ([fullName, id]) => `      <SerializableDictionary>
-        <key>
-          <string>${xmlEsc(fullName)}</string>
-        </key>
-        <value>
-          <int>${id}</int>
-        </value>
-      </SerializableDictionary>`
-    )
-    .join('\n');
+  const dicVarNameIdXml = dictXml(
+    Array.from(varIdByFullName.entries()),
+    ([fullName]) => strKey(fullName),
+    ([, id]) => `          ${intKey(id)}`
+  );
 
-  const dicVarIdTypeXml = Array.from(varTypeById.entries())
-    .map(
-      ([id, dt]) => `      <SerializableDictionary>
-        <key>
-          <int>${id}</int>
-        </key>
-        <value>
-          <string>${xmlEsc(dt)}</string>
-        </value>
-      </SerializableDictionary>`
-    )
-    .join('\n');
+  const dicVarIdTypeXml = dictXml(
+    Array.from(varTypeById.entries()),
+    ([id]) => intKey(id),
+    ([, dt]) => `          ${strKey(dt)}`
+  );
 
-  const dicSymVarInfoXml = symRecords
-    .filter((s) => s.varBindings.length > 0)
-    .map(
-      (s) => `      <SerializableDictionary>
-        <key>
-          <string>${xmlEsc(s.hwkey)}</string>
-        </key>
-        <value>
-          <ArrayOfSymbolVariableInfo>
+  const dicSymVarInfoXml = dictXml(
+    symRecords.filter((s) => s.varBindings.length > 0),
+    (s) => strKey(s.hwkey),
+    (s) => `          <ArrayOfSymbolVariableInfo>
 ${s.varBindings
   .map(
     (vb) => `            <SymbolVariableInfo>
@@ -1648,24 +1544,14 @@ ${s.varBindings
             </SymbolVariableInfo>`
   )
   .join('\n')}
-          </ArrayOfSymbolVariableInfo>
-        </value>
-      </SerializableDictionary>`
-    )
-    .join('\n');
+          </ArrayOfSymbolVariableInfo>`
+  );
 
-  const dicSymWinIdXml = targetScreens
-    .map(
-      (_s, idx) => `      <SerializableDictionary>
-        <key>
-          <int>${100 + idx}</int>
-        </key>
-        <value>
-          <int>${startWindowId + idx}</int>
-        </value>
-      </SerializableDictionary>`
-    )
-    .join('\n');
+  const dicSymWinIdXml = dictXml(
+    targetScreens,
+    (_s, idx) => intKey(100 + idx),
+    (_s, idx) => `          ${intKey(startWindowId + idx)}`
+  );
 
   const tasksXml =
     options.exportTasks && options.exportTasks.length > 0

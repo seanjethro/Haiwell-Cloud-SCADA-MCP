@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { validateHaiwellScript } from './scriptAnalyzer';
+import { slugifyId } from './tools/shared';
 import type {
   DeviceConfig,
   EventTriggerRule,
@@ -58,16 +59,6 @@ export interface HwrunImportResult {
     eventsImported: number;
     legacyScriptWarnings: HwrunLegacyScriptWarning[];
   };
-}
-
-function slugifyId(raw: string, fallback: string): string {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 40);
-  return cleaned.length >= 2 ? cleaned : fallback;
 }
 
 function mapHardwareModel(hmiOrPc?: string | null): HaiwellTargetHardware {
@@ -170,7 +161,6 @@ export function importHwrunProject(opts: HwrunImportOptions): HwrunImportResult 
     let width = 1024;
     let height = 600;
     let networkProjectPort = 8888;
-    let cloudEnabled = true;
 
     if (tableSet.has('project')) {
       const pRow = db.prepare(`SELECT * FROM project LIMIT 1`).get() as Record<string, unknown> | undefined;
@@ -193,7 +183,7 @@ export function importHwrunProject(opts: HwrunImportOptions): HwrunImportResult 
       for (const d of devRows) {
         const rawDbId = Number(d.ID ?? devices.length + 1);
         const devName = String(d.Name ?? `Device_${rawDbId}`).trim();
-        const devId = slugifyId(devName, `dev_${rawDbId}`);
+        const devId = slugifyId(devName, `dev_${rawDbId}`, 40, 2);
         const channelType = String(d.ChannelType ?? 'COM').toUpperCase();
         const transport: DeviceConfig['transport'] = channelType === 'TCP' || channelType === 'ETH' ? 'TCP' : 'RTU';
         const isDelta =
@@ -367,7 +357,7 @@ export function importHwrunProject(opts: HwrunImportOptions): HwrunImportResult 
           excludedWindows.push({ windowId: winIdNum, name: winName });
           continue;
         }
-        const screenId = slugifyId(`scr_${winName}`, `scr_${winIdNum}`);
+        const screenId = slugifyId(`scr_${winName}`, `scr_${winIdNum}`, 40, 2);
         const widgets: HmiWidget[] = [
           {
             id: `${screenId}_alarm_banner`,
@@ -404,7 +394,7 @@ export function importHwrunProject(opts: HwrunImportOptions): HwrunImportResult 
             const wy = 78 + row * 72;
             if (wy + 56 <= height - 76) {
               widgets.push({
-                id: slugifyId(`${screenId}_${symLabel}_${idx + 1}`, `w_${idx + 1}`),
+                id: slugifyId(`${screenId}_${symLabel}_${idx + 1}`, `w_${idx + 1}`, 40, 2),
                 type: wType,
                 label: symLabel,
                 x: pad + col * (colW + gap),
@@ -459,7 +449,7 @@ export function importHwrunProject(opts: HwrunImportOptions): HwrunImportResult 
         const tName = String(tr.Name ?? `Task_${tIdNum}`).trim();
         const code = String(tr.Script ?? '').trim();
         if (!code) continue;
-        const scriptId = slugifyId(`scr_js_${tName}`, `scr_js_${tIdNum}`);
+        const scriptId = slugifyId(`scr_js_${tName}`, `scr_js_${tIdNum}`, 40, 2);
         const validation = validateHaiwellScript(code, tags, { strictEs5: true, trigger: 'SCREEN_EVENT' });
         if (!validation.valid || validation.diagnostics.length > 0) {
           legacyScriptWarnings.push({
@@ -503,7 +493,7 @@ export function importHwrunProject(opts: HwrunImportOptions): HwrunImportResult 
         if (!sourceTag) continue;
 
         eventTriggers.push({
-          id: slugifyId(`evt_${evName}`, `evt_${evIdNum}`),
+          id: slugifyId(`evt_${evName}`, `evt_${evIdNum}`, 40, 2),
           name: evName,
           sourceTag,
           condition: 'ON_CHANGE',
@@ -522,7 +512,7 @@ export function importHwrunProject(opts: HwrunImportOptions): HwrunImportResult 
       targetHardware,
       resolution: { width, height },
       defaultLanguage: 'en-US',
-      cloudEnabled,
+      cloudEnabled: true,
       networkProjectEnabled: true,
       networkProjectPort,
       startupScreenId: screens[0]?.id,

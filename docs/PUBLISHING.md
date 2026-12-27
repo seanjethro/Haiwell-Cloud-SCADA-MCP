@@ -8,6 +8,7 @@ Search and replace `YOUR_GITHUB_USERNAME` with your real GitHub handle in:
 
 - `package.json` (`mcpName` and `repository.url`)
 - `server.json` (`name` and `repository.url`)
+- `mcpb/manifest.json` (`author.url` and `repository.url`)
 - `README.md` and `README.zh-CN.md` (`git clone` URL)
 
 > **Important:** `package.json` `"mcpName"` and `server.json` `"name"` must match character-for-character (for example: `io.github.alice/haiwell-cloud-scada-mcp`).
@@ -21,7 +22,7 @@ npm test
 npm pack --dry-run
 ```
 
-Confirm `npm pack --dry-run` includes only `dist/`, `README.md`, `README.zh-CN.md`, `SKILL.md`, `LICENSE`, `server.json`, and `docs/showcase/` (no `.env`, no `.hwdev` files, no `node_modules`).
+Confirm `npm pack --dry-run` includes only `dist/`, `README.md`, `README.zh-CN.md`, `SKILL.md`, `skills/`, `mcpb/manifest.json`, `LICENSE`, `server.json`, and `docs/showcase/` (no `.env`, no `.hwdev` files, no `node_modules`).
 
 ## 3. Publish to npm
 

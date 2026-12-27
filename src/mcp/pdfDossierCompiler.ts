@@ -212,7 +212,6 @@ const LABELS: Record<string, { en: string; zh: string }> = {
   docTitle: { en: 'SCADA / HMI / PLC ENGINEERING DOSSIER', zh: '海为云组态 SCADA / HMI / PLC 工程技术文档' },
   docSubtitle: { en: 'As-Built Interface Diagrams, I/O Register Book, Logic & Safety Audit', zh: '竣工组态界面矢量图、变量寄存器表、控制逻辑与安全审校报告' },
   tocTitle: { en: 'Table of Contents', zh: '文档目录' },
-  cover: { en: 'Executive Engineering Control Sheet', zh: '工程概览与控制页' },
   architecture: { en: 'System & Network Topology Architecture', zh: '系统网络拓扑与通讯架构' },
   hmi_screens: { en: 'HMI Interface Diagrams & Widget Cross-Reference', zh: 'HMI 组态界面矢量图与控件变量对照表' },
   variables: { en: 'Variable & PLC I/O Register Book', zh: '变量数据库与 PLC I/O 寄存器清单' },
@@ -222,8 +221,6 @@ const LABELS: Record<string, { en: string; zh: string }> = {
   security_and_audit: { en: 'Safety Audit Certificate, Security Policy & Revision Trail', zh: '部署前安全审校证书、权限安全策略与变更审计' },
   ready: { en: 'DEPLOYMENT READY', zh: '具备部署条件' },
   blocked: { en: 'ACTION REQUIRED', zh: '需整改后部署' },
-  page: { en: 'Page', zh: '第' },
-  of: { en: 'of', zh: '/' },
   noneConfigured: { en: 'No entries configured in this project.', zh: '本工程暂未配置此项。' },
 };
 
@@ -412,7 +409,6 @@ class DossierBuilder {
   readonly generatedAt: string;
   readonly maxItemsPerTable: number;
   readonly chapterPages: Array<{ section: PdfDossierSection; title: string; pageNumber: number }> = [];
-  private currentPageHeaderTitle = '';
 
   constructor(project: HaiwellProject, options: Required<Pick<PdfDossierOptions, 'language' | 'paperSize' | 'maxItemsPerTable' | 'generatedAt'>>) {
     this.project = project;
@@ -523,8 +519,7 @@ class DossierBuilder {
     return this.doc.bufferedPageRange().count;
   }
 
-  startNewPage(headerTitle?: string): void {
-    if (headerTitle !== undefined) this.currentPageHeaderTitle = headerTitle;
+  startNewPage(): void {
     this.doc.addPage();
     this.doc.y = 56;
   }
@@ -545,9 +540,21 @@ class DossierBuilder {
     return `${text.slice(0, Math.max(1, end))}…`;
   }
 
+  beginChapter(section: PdfDossierSection, chapterNum: number, hasCover: boolean): void {
+    if (hasCover || chapterNum > 1) {
+      this.drawChapterHeader(section, chapterNum);
+    } else {
+      this.chapterPages.push({
+        section,
+        title: `${chapterNum}. ${label(section, this.language, this.hasCjkFont)}`,
+        pageNumber: this.currentPageNumber(),
+      });
+    }
+  }
+
   drawChapterHeader(section: PdfDossierSection, chapterNum: number): void {
     const title = `${chapterNum}. ${label(section, this.language, this.hasCjkFont)}`;
-    this.startNewPage(title);
+    this.startNewPage();
     this.chapterPages.push({ section, title, pageNumber: this.currentPageNumber() });
 
     const y = this.doc.y;
@@ -880,84 +887,71 @@ class DossierBuilder {
         { width: centerW - 12, align: 'center', lineBreak: false }
       );
 
-    // Left column: Field PLC / RTU Drivers
-    const leftCount = Math.max(1, leftDevices.length);
-    const leftSlot = innerH / leftCount;
-    for (let i = 0; i < leftCount; i++) {
-      const dev = leftDevices[i];
-      const boxH = Math.min(30, leftSlot - 6);
-      const by = innerTop + i * leftSlot + (leftSlot - boxH) / 2;
-      this.doc.roundedRect(leftX, by, colW, boxH, 3).fillAndStroke(COLORS.white, COLORS.borderDark);
-      const rawTitle = dev ? safeText(`${dev.name} (St:${dev.stationId})`, this.hasCjkFont, 40) : 'Internal Tags Only';
-      const titleFont = this.fontBold(rawTitle);
-      const title = this.truncateToWidth(rawTitle, titleFont, 7, colW - 10);
-      const rawSub = dev
-        ? dev.transport === 'RTU'
-          ? `${dev.protocol} · ${dev.serialPort ?? 'COM1'} ${dev.baudRate ?? 9600}`
-          : `${dev.protocol} · ${dev.host ?? '0.0.0.0'}:${dev.port ?? 502}`
-        : 'No external PLC drivers configured';
-      const subFont = this.fontMono(rawSub);
-      const sub = this.truncateToWidth(safeText(rawSub, this.hasCjkFont, 54), subFont, 6.2, colW - 10);
-      this.doc.font(titleFont).fontSize(7).fillColor(COLORS.ink).text(title, leftX + 5, by + 4, {
-        lineBreak: false,
-      });
-      this.doc.font(subFont).fontSize(6.2).fillColor(COLORS.muted).text(sub, leftX + 5, by + 15, {
-        lineBreak: false,
-      });
+    // Helper to draw a stacked node column and orthogonal connectors to the center core
+    const drawColumnNodes = (
+      nodes: Array<{ title: string; subtitle: string; badge?: string; monoSub?: boolean }>,
+      colX: number,
+      connectorColor: string,
+      isLeft: boolean
+    ) => {
+      const slot = innerH / nodes.length;
+      const coreEdgeX = isLeft ? centerX : centerX + centerW;
+      const coreMidY = coreY + coreH / 2;
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        const boxH = Math.min(30, slot - 6);
+        const by = innerTop + i * slot + (slot - boxH) / 2;
+        this.doc.roundedRect(colX, by, colW, boxH, 3).fillAndStroke(COLORS.white, COLORS.borderDark);
 
-      // Orthogonal connector -> center core
-      const startX = leftX + colW;
-      const startY = by + boxH / 2;
-      const midX = startX + (centerX - startX) / 2;
-      const endY = coreY + coreH / 2;
-      this.doc
-        .moveTo(startX, startY)
-        .lineTo(midX, startY)
-        .lineTo(midX, endY)
-        .lineTo(centerX, endY)
-        .lineWidth(0.9)
-        .strokeColor(COLORS.accent)
-        .stroke();
-    }
+        const badgeW = node.badge ? 42 : 0;
+        const rawTitle = safeText(node.title, this.hasCjkFont, 40);
+        const titleFont = this.fontBold(rawTitle);
+        const title = this.truncateToWidth(rawTitle, titleFont, 7, colW - (badgeW ? badgeW + 12 : 10));
+        const rawSub = safeText(node.subtitle, this.hasCjkFont, 54);
+        const subFont = node.monoSub ? this.fontMono(rawSub) : this.fontRegular(rawSub);
+        const sub = this.truncateToWidth(rawSub, subFont, 6.2, colW - 10);
 
-    // Right column: Upstream IIoT / Cloud / OPC UA
-    const rightSlot = innerH / upstreamNodes.length;
-    for (let i = 0; i < upstreamNodes.length; i++) {
-      const node = upstreamNodes[i];
-      const boxH = Math.min(30, rightSlot - 6);
-      const by = innerTop + i * rightSlot + (rightSlot - boxH) / 2;
-      this.doc.roundedRect(rightX, by, colW, boxH, 3).fillAndStroke(COLORS.white, COLORS.borderDark);
-      const badge = compactTopologyBadge(node.badge);
-      const badgeW = 42;
-      const nodeTitleFont = this.fontBold(node.title);
-      const nodeTitle = this.truncateToWidth(safeText(node.title, this.hasCjkFont, 40), nodeTitleFont, 7, colW - badgeW - 12);
-      const nodeSubFont = this.fontRegular(node.subtitle);
-      const nodeSub = this.truncateToWidth(safeText(node.subtitle, this.hasCjkFont, 54), nodeSubFont, 6.2, colW - 10);
-      this.doc.font(nodeTitleFont).fontSize(7).fillColor(COLORS.ink).text(nodeTitle, rightX + 5, by + 4, {
-        lineBreak: false,
-      });
-      this.doc.font(this.fontMono(badge)).fontSize(5.8).fillColor(COLORS.accentDark).text(badge, rightX + colW - badgeW - 4, by + 4.5, {
-        width: badgeW,
-        align: 'right',
-        lineBreak: false,
-      });
-      this.doc.font(nodeSubFont).fontSize(6.2).fillColor(COLORS.muted).text(nodeSub, rightX + 5, by + 15, {
-        lineBreak: false,
-      });
+        this.doc.font(titleFont).fontSize(7).fillColor(COLORS.ink).text(title, colX + 5, by + 4, { lineBreak: false });
+        if (node.badge) {
+          const badge = compactTopologyBadge(node.badge);
+          this.doc
+            .font(this.fontMono(badge))
+            .fontSize(5.8)
+            .fillColor(COLORS.accentDark)
+            .text(badge, colX + colW - badgeW - 4, by + 4.5, { width: badgeW, align: 'right', lineBreak: false });
+        }
+        this.doc.font(subFont).fontSize(6.2).fillColor(COLORS.muted).text(sub, colX + 5, by + 15, { lineBreak: false });
 
-      const startX = centerX + centerW;
-      const startY = coreY + coreH / 2;
-      const midX = startX + (rightX - startX) / 2;
-      const endY = by + boxH / 2;
-      this.doc
-        .moveTo(startX, startY)
-        .lineTo(midX, startY)
-        .lineTo(midX, endY)
-        .lineTo(rightX, endY)
-        .lineWidth(0.9)
-        .strokeColor(COLORS.accentDark)
-        .stroke();
-    }
+        const startX = isLeft ? colX + colW : coreEdgeX;
+        const startY = isLeft ? by + boxH / 2 : coreMidY;
+        const endX = isLeft ? coreEdgeX : colX;
+        const endY = isLeft ? coreMidY : by + boxH / 2;
+        const midX = startX + (endX - startX) / 2;
+        this.doc
+          .moveTo(startX, startY)
+          .lineTo(midX, startY)
+          .lineTo(midX, endY)
+          .lineTo(endX, endY)
+          .lineWidth(0.9)
+          .strokeColor(connectorColor)
+          .stroke();
+      }
+    };
+
+    const leftNodes =
+      leftDevices.length > 0
+        ? leftDevices.map((dev) => ({
+            title: `${dev.name} (St:${dev.stationId})`,
+            subtitle:
+              dev.transport === 'RTU'
+                ? `${dev.protocol} · ${dev.serialPort ?? 'COM1'} ${dev.baudRate ?? 9600}`
+                : `${dev.protocol} · ${dev.host ?? '0.0.0.0'}:${dev.port ?? 502}`,
+            monoSub: true,
+          }))
+        : [{ title: 'Internal Tags Only', subtitle: 'No external PLC drivers configured', monoSub: true }];
+
+    drawColumnNodes(leftNodes, leftX, COLORS.accent, true);
+    drawColumnNodes(upstreamNodes, rightX, COLORS.accentDark, false);
 
     this.doc.restore();
     this.doc.y = topY + diagramH + 6;
@@ -1096,6 +1090,7 @@ class DossierBuilder {
   stampCoverAndChrome(
     hasCover: boolean,
     auditSummary: ReturnType<typeof runProjectSafetyAudit>,
+    safetyScore: number,
     docFingerprintPrefix: string
   ): void {
     const range = this.doc.bufferedPageRange();
@@ -1157,14 +1152,6 @@ class DossierBuilder {
       const ready = auditSummary.deploymentReady;
       const blockingCount = auditSummary.counts.critical + auditSummary.counts.high;
       const advisoryCount = auditSummary.counts.medium + auditSummary.counts.low;
-      const safetyScore = Math.max(
-        0,
-        100 -
-          auditSummary.counts.critical * 25 -
-          auditSummary.counts.high * 15 -
-          auditSummary.counts.medium * 5 -
-          auditSummary.counts.low * 2
-      );
       const readyStripText = `${ready ? label('ready', this.language, this.hasCjkFont) : label('blocked', this.language, this.hasCjkFont)}   ·   Critical/High: ${blockingCount}  |  Med/Low: ${advisoryCount}  |  Safety Score: ${safetyScore}/100`;
       this.doc.roundedRect(this.margin, stripY, this.contentWidth, 38, 4).fill(ready ? COLORS.passBg : COLORS.warnBg);
       this.doc
@@ -1255,6 +1242,14 @@ export async function compileProjectPdfDossier(
   const generatedAt = options.generatedAt ?? new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
 
   const auditSummary = runProjectSafetyAudit(project);
+  const safetyScore = Math.max(
+    0,
+    100 -
+      auditSummary.counts.critical * 25 -
+      auditSummary.counts.high * 15 -
+      auditSummary.counts.medium * 5 -
+      auditSummary.counts.low * 2
+  );
   const tagList = Object.values(project.tags).sort((a, b) => a.name.localeCompare(b.name));
   const selectedScreens =
     options.screenIds && options.screenIds.length > 0
@@ -1345,14 +1340,6 @@ export async function compileProjectPdfDossier(
 
     // 8-Tile Engineering KPI Grid
     const kpiY = 322;
-    const kpiSafetyScore = Math.max(
-      0,
-      100 -
-        auditSummary.counts.critical * 25 -
-        auditSummary.counts.high * 15 -
-        auditSummary.counts.medium * 5 -
-        auditSummary.counts.low * 2
-    );
     const kpis: Array<[string, string]> = [
       ['PLC / Drivers', String(project.devices.length)],
       ['Variables / Tags', String(tagList.length)],
@@ -1361,7 +1348,7 @@ export async function compileProjectPdfDossier(
       ['IEC 61131-3 POUs', String(project.pous.length)],
       ['JS Scripts / Triggers', `${project.scripts.length} / ${project.eventTriggers.length}`],
       ['ISA-18.2 Alarms', String(project.alarms.length)],
-      ['Safety Score', `${kpiSafetyScore}/100`],
+      ['Safety Score', `${safetyScore}/100`],
     ];
     const tileGap = 8;
     const tileW = (w - tileGap * 3) / 4;
@@ -1391,15 +1378,7 @@ export async function compileProjectPdfDossier(
   // =========================================================================
   if (sectionsIncluded.includes('architecture')) {
     chapterNum++;
-    if (hasCover || chapterNum > 1) {
-      builder.drawChapterHeader('architecture', chapterNum);
-    } else {
-      builder.chapterPages.push({
-        section: 'architecture',
-        title: `${chapterNum}. ${label('architecture', language, builder.hasCjkFont)}`,
-        pageNumber: builder.currentPageNumber(),
-      });
-    }
+    builder.beginChapter('architecture', chapterNum, hasCover);
 
     builder.drawTopologyDiagram();
     builder.drawSubHeading('PLC & Fieldbus Communication Drivers');
@@ -1457,15 +1436,7 @@ export async function compileProjectPdfDossier(
   // =========================================================================
   if (sectionsIncluded.includes('hmi_screens')) {
     chapterNum++;
-    if (hasCover || chapterNum > 1) {
-      builder.drawChapterHeader('hmi_screens', chapterNum);
-    } else {
-      builder.chapterPages.push({
-        section: 'hmi_screens',
-        title: `${chapterNum}. ${label('hmi_screens', language, builder.hasCjkFont)}`,
-        pageNumber: builder.currentPageNumber(),
-      });
-    }
+    builder.beginChapter('hmi_screens', chapterNum, hasCover);
 
     if (selectedScreens.length === 0) {
       builder.drawMutedNote(label('noneConfigured', language, builder.hasCjkFont));
@@ -1528,15 +1499,7 @@ export async function compileProjectPdfDossier(
   // =========================================================================
   if (sectionsIncluded.includes('variables')) {
     chapterNum++;
-    if (hasCover || chapterNum > 1) {
-      builder.drawChapterHeader('variables', chapterNum);
-    } else {
-      builder.chapterPages.push({
-        section: 'variables',
-        title: `${chapterNum}. ${label('variables', language, builder.hasCjkFont)}`,
-        pageNumber: builder.currentPageNumber(),
-      });
-    }
+    builder.beginChapter('variables', chapterNum, hasCover);
 
     builder.drawMutedNote(
       `Total Variables: ${tagList.length}  |  PLC Mapped: ${tagList.filter((t) => t.scope === 'PLC').length}  |  Internal/System: ${tagList.filter((t) => t.scope !== 'PLC').length}  |  SIL1-3 Interlocked: ${tagList.filter((t) => t.safetyClass !== 'SIL0' || t.requiresInterlock).length}`
@@ -1585,15 +1548,7 @@ export async function compileProjectPdfDossier(
   // =========================================================================
   if (sectionsIncluded.includes('logic_and_scripts')) {
     chapterNum++;
-    if (hasCover || chapterNum > 1) {
-      builder.drawChapterHeader('logic_and_scripts', chapterNum);
-    } else {
-      builder.chapterPages.push({
-        section: 'logic_and_scripts',
-        title: `${chapterNum}. ${label('logic_and_scripts', language, builder.hasCjkFont)}`,
-        pageNumber: builder.currentPageNumber(),
-      });
-    }
+    builder.beginChapter('logic_and_scripts', chapterNum, hasCover);
 
     builder.drawSubHeading(`IEC 61131-3 POUs (${project.pous.length})`);
     if (project.pous.length === 0) {
@@ -1649,15 +1604,7 @@ export async function compileProjectPdfDossier(
   // =========================================================================
   if (sectionsIncluded.includes('alarms')) {
     chapterNum++;
-    if (hasCover || chapterNum > 1) {
-      builder.drawChapterHeader('alarms', chapterNum);
-    } else {
-      builder.chapterPages.push({
-        section: 'alarms',
-        title: `${chapterNum}. ${label('alarms', language, builder.hasCjkFont)}`,
-        pageNumber: builder.currentPageNumber(),
-      });
-    }
+    builder.beginChapter('alarms', chapterNum, hasCover);
 
     builder.drawTable(
       [
@@ -1709,15 +1656,7 @@ export async function compileProjectPdfDossier(
   // =========================================================================
   if (sectionsIncluded.includes('iiot_and_data')) {
     chapterNum++;
-    if (hasCover || chapterNum > 1) {
-      builder.drawChapterHeader('iiot_and_data', chapterNum);
-    } else {
-      builder.chapterPages.push({
-        section: 'iiot_and_data',
-        title: `${chapterNum}. ${label('iiot_and_data', language, builder.hasCjkFont)}`,
-        pageNumber: builder.currentPageNumber(),
-      });
-    }
+    builder.beginChapter('iiot_and_data', chapterNum, hasCover);
 
     builder.drawSubHeading(
       `MQTT Broker (${project.mqtt.mode} · ${project.mqtt.brokerUri} · TLS=${project.mqtt.tlsEnabled ? 'ON' : 'OFF'})`
@@ -1823,27 +1762,11 @@ export async function compileProjectPdfDossier(
   // =========================================================================
   if (sectionsIncluded.includes('security_and_audit')) {
     chapterNum++;
-    if (hasCover || chapterNum > 1) {
-      builder.drawChapterHeader('security_and_audit', chapterNum);
-    } else {
-      builder.chapterPages.push({
-        section: 'security_and_audit',
-        title: `${chapterNum}. ${label('security_and_audit', language, builder.hasCjkFont)}`,
-        pageNumber: builder.currentPageNumber(),
-      });
-    }
+    builder.beginChapter('security_and_audit', chapterNum, hasCover);
 
     if (includeAuditSummary) {
-      const auditScore = Math.max(
-        0,
-        100 -
-          auditSummary.counts.critical * 25 -
-          auditSummary.counts.high * 15 -
-          auditSummary.counts.medium * 5 -
-          auditSummary.counts.low * 2
-      );
       builder.drawSubHeading(
-        `Pre-Deploy Safety Audit Certificate — Score ${auditScore}/100 (${auditSummary.deploymentReady ? 'DEPLOYMENT READY' : 'BLOCKED'})`
+        `Pre-Deploy Safety Audit Certificate — Score ${safetyScore}/100 (${auditSummary.deploymentReady ? 'DEPLOYMENT READY' : 'BLOCKED'})`
       );
       builder.drawTable(
         [
@@ -1925,7 +1848,7 @@ export async function compileProjectPdfDossier(
   const fingerprintSeed = `${project.id}:${project.revision}:${tagList.length}:${selectedScreens.length}:${sectionsIncluded.join(',')}`;
   const docFingerprintPrefix = crypto.createHash('sha256').update(fingerprintSeed).digest('hex').slice(0, 10);
 
-  builder.stampCoverAndChrome(hasCover, auditSummary, docFingerprintPrefix);
+  builder.stampCoverAndChrome(hasCover, auditSummary, safetyScore, docFingerprintPrefix);
   const pageCount = builder.currentPageNumber();
   builder.doc.end();
 

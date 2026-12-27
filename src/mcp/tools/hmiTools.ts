@@ -18,8 +18,6 @@ import {
   getToolboxComponentsWithStyle,
   HAIWELL_GRAPHICS_LIBRARY_CATALOG,
   HAIWELL_GRAPHICS_LIBRARY_METADATA,
-  HAIWELL_HMI_TOOLBOX,
-  REAL_HAIWELL_350_TREE_NODES,
   solveAndRepairScreenLayout,
 } from "../hmiSpatialEngine";
 import { instantiateHmiTemplateDetailed } from "../hmiTemplates";
@@ -28,7 +26,6 @@ import { runProjectSafetyAudit } from "../projectAuditAndExport";
 import {
   DEFAULT_PROJECT_ID,
   defineTool,
-  getOwnTag,
   INDUSTRY_DOMAINS,
   SCREEN_LEVELS,
   THEME_IDS,
@@ -37,6 +34,66 @@ import {
   WIDGET_TYPES,
   type HaiwellToolDefinition,
 } from "./shared";
+
+const UIA_MAP_BASE_FIELDS = {
+  windowTitleRegex: z.string().optional(),
+  projectBrowserAutoId: z.string().optional(),
+  toolboxAutoId: z.string().optional(),
+  canvasAutoId: z.string().optional(),
+  propertyGridAutoId: z.string().optional(),
+};
+
+const UIA_MAP_SCHEMA = z.object({
+  ...UIA_MAP_BASE_FIELDS,
+  toolboxTitle: z.string().optional(),
+  propertyGridTitle: z.string().optional(),
+  haiwellVersion: z.string().optional(),
+});
+
+const autoLayoutItemSchema = (maxColSpan: number) =>
+  z.object({
+    id: z.string().optional(),
+    type: z.enum(WIDGET_TYPES),
+    label: z.string().min(1).max(80),
+    tagName: z.string().optional(),
+    writeEnabled: z.boolean().default(false),
+    targetScreenId: z.string().optional(),
+    visualRole: z.enum(VISUAL_ROLES).optional(),
+    unit: z.string().optional(),
+    min: z.number().optional(),
+    max: z.number().optional(),
+    colSpan: z.number().int().min(1).max(maxColSpan).default(1),
+    rowSpan: z.number().int().min(1).max(3).default(1),
+    props: WIDGET_PROPS_SCHEMA,
+  });
+
+const NAV_TAB_SCHEMA = z.object({
+  label: z.string().min(1),
+  targetScreenName: z.string().min(1),
+  targetWindowId: z.number().int().min(1).max(9999).optional(),
+  active: z.boolean().optional(),
+});
+
+const CMD_ITEM_SCHEMA = z.object({
+  label: z.string().min(1),
+  tagName: z.string().min(1),
+  role: z.enum(VISUAL_ROLES).optional(),
+});
+
+const INDICATOR_ITEM_SCHEMA = z.object({
+  label: z.string().min(1),
+  tagName: z.string().min(1),
+  role: z.enum(VISUAL_ROLES).optional(),
+  invertDisplay: z.boolean().optional(),
+});
+
+const READOUT_ITEM_SCHEMA = z.object({
+  label: z.string().min(1),
+  tagName: z.string().min(1),
+  unit: z.string().optional(),
+  precision: z.number().int().min(0).max(4).optional(),
+  role: z.enum(VISUAL_ROLES).optional(),
+});
 
 export const HMI_TOOLS: HaiwellToolDefinition[] = [
   // =========================================================================
@@ -65,26 +122,7 @@ export const HMI_TOOLS: HaiwellToolDefinition[] = [
         columns: z.number().int().min(1).max(8).default(4),
         includeAlarmBanner: z.boolean().default(true),
         includeNavBar: z.boolean().default(true),
-        items: z
-          .array(
-            z.object({
-              id: z.string().optional(),
-              type: z.enum(WIDGET_TYPES),
-              label: z.string().min(1).max(80),
-              tagName: z.string().optional(),
-              writeEnabled: z.boolean().default(false),
-              targetScreenId: z.string().optional(),
-              visualRole: z.enum(VISUAL_ROLES).optional(),
-              unit: z.string().optional(),
-              min: z.number().optional(),
-              max: z.number().optional(),
-              colSpan: z.number().int().min(1).max(8).default(1),
-              rowSpan: z.number().int().min(1).max(3).default(1),
-              props: WIDGET_PROPS_SCHEMA,
-            })
-          )
-          .min(1)
-          .optional(),
+        items: z.array(autoLayoutItemSchema(8)).min(1).optional(),
         sections: z
           .array(
             z.object({
@@ -92,25 +130,7 @@ export const HMI_TOOLS: HaiwellToolDefinition[] = [
               title: z.string().min(1).max(80),
               columns: z.number().int().min(1).max(6).default(2),
               colSpan: z.number().int().min(1).max(4).default(1),
-              items: z
-                .array(
-                  z.object({
-                    id: z.string().optional(),
-                    type: z.enum(WIDGET_TYPES),
-                    label: z.string().min(1).max(80),
-                    tagName: z.string().optional(),
-                    writeEnabled: z.boolean().default(false),
-                    targetScreenId: z.string().optional(),
-                    visualRole: z.enum(VISUAL_ROLES).optional(),
-                    unit: z.string().optional(),
-                    min: z.number().optional(),
-                    max: z.number().optional(),
-                    colSpan: z.number().int().min(1).max(6).default(1),
-                    rowSpan: z.number().int().min(1).max(3).default(1),
-                    props: WIDGET_PROPS_SCHEMA,
-                  })
-                )
-                .min(1),
+              items: z.array(autoLayoutItemSchema(6)).min(1),
             })
           )
           .min(1)
@@ -658,18 +678,7 @@ export const HMI_TOOLS: HaiwellToolDefinition[] = [
       projectId: z.string().default(DEFAULT_PROJECT_ID),
       screenId: z.string().default('scr_chiller_overview'),
       windowTitleRegex: z.string().default('(?i)^Haiwell Cloud Scada\\[.*'),
-      uiaMap: z
-        .object({
-          windowTitleRegex: z.string().optional(),
-          projectBrowserAutoId: z.string().optional(),
-          toolboxAutoId: z.string().optional(),
-          canvasAutoId: z.string().optional(),
-          propertyGridAutoId: z.string().optional(),
-          toolboxTitle: z.string().optional(),
-          propertyGridTitle: z.string().optional(),
-          haiwellVersion: z.string().optional(),
-        })
-        .optional(),
+      uiaMap: UIA_MAP_SCHEMA.optional(),
       catalogOverrides: z.record(z.string(), z.string()).optional(),
     }),
     sampleInput: { projectId: DEFAULT_PROJECT_ID, screenId: 'scr_chiller_overview' },
@@ -698,18 +707,7 @@ export const HMI_TOOLS: HaiwellToolDefinition[] = [
       projectId: z.string().default(DEFAULT_PROJECT_ID),
       action: z.enum(['GENERATE_SCRIPT', 'VALIDATE_MAP']).default('GENERATE_SCRIPT'),
       windowTitleRegex: z.string().default('(?i)^Haiwell Cloud Scada\\[.*'),
-      capturedMap: z
-        .object({
-          windowTitleRegex: z.string().optional(),
-          projectBrowserAutoId: z.string().optional(),
-          toolboxAutoId: z.string().optional(),
-          canvasAutoId: z.string().optional(),
-          propertyGridAutoId: z.string().optional(),
-          toolboxTitle: z.string().optional(),
-          propertyGridTitle: z.string().optional(),
-          haiwellVersion: z.string().optional(),
-        })
-        .optional(),
+      capturedMap: UIA_MAP_SCHEMA.optional(),
     }),
     sampleInput: { projectId: DEFAULT_PROJECT_ID, action: 'GENERATE_SCRIPT', windowTitleRegex: '(?i)^Haiwell Cloud Scada\\[.*' },
     handler: (input, store) => {
@@ -768,16 +766,7 @@ export const HMI_TOOLS: HaiwellToolDefinition[] = [
         })
         .optional(),
       eStopTag: z.string().optional(),
-      navTabs: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            targetScreenName: z.string().min(1),
-            targetWindowId: z.number().int().min(1).max(9999).optional(),
-            active: z.boolean().optional(),
-          })
-        )
-        .optional(),
+      navTabs: z.array(NAV_TAB_SCHEMA).optional(),
       subtitle: z.string().optional(),
       brandingLogos: z
         .array(
@@ -790,46 +779,10 @@ export const HMI_TOOLS: HaiwellToolDefinition[] = [
           })
         )
         .optional(),
-      hubNavCards: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            targetScreenName: z.string().min(1),
-            targetWindowId: z.number().int().min(1).max(9999).optional(),
-            active: z.boolean().optional(),
-          })
-        )
-        .optional(),
-      commands: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            tagName: z.string().min(1),
-            role: z.enum(VISUAL_ROLES).optional(),
-          })
-        )
-        .optional(),
-      commIndicators: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            tagName: z.string().min(1),
-            role: z.enum(VISUAL_ROLES).optional(),
-            invertDisplay: z.boolean().optional(),
-          })
-        )
-        .optional(),
-      leftReadouts: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            tagName: z.string().min(1),
-            unit: z.string().optional(),
-            precision: z.number().int().min(0).max(4).optional(),
-            role: z.enum(VISUAL_ROLES).optional(),
-          })
-        )
-        .optional(),
+      hubNavCards: z.array(NAV_TAB_SCHEMA).optional(),
+      commands: z.array(CMD_ITEM_SCHEMA).optional(),
+      commIndicators: z.array(INDICATOR_ITEM_SCHEMA).optional(),
+      leftReadouts: z.array(READOUT_ITEM_SCHEMA).optional(),
       gauge: z
         .object({
           label: z.string().min(1),
@@ -849,17 +802,7 @@ export const HMI_TOOLS: HaiwellToolDefinition[] = [
           unit: z.string().optional(),
         })
         .optional(),
-      heroKpis: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            tagName: z.string().min(1),
-            unit: z.string().optional(),
-            precision: z.number().int().min(0).max(4).optional(),
-            role: z.enum(VISUAL_ROLES).optional(),
-          })
-        )
-        .optional(),
+      heroKpis: z.array(READOUT_ITEM_SCHEMA).optional(),
       stationCycles: z
         .array(
           z.object({
@@ -870,16 +813,7 @@ export const HMI_TOOLS: HaiwellToolDefinition[] = [
           })
         )
         .optional(),
-      ioIndicators: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            tagName: z.string().min(1),
-            role: z.enum(VISUAL_ROLES).optional(),
-            invertDisplay: z.boolean().optional(),
-          })
-        )
-        .optional(),
+      ioIndicators: z.array(INDICATOR_ITEM_SCHEMA).optional(),
       includeAlarmTable: z.boolean().default(true),
       stations: z
         .array(
@@ -888,16 +822,7 @@ export const HMI_TOOLS: HaiwellToolDefinition[] = [
             icon: z.enum(['HWReactor25', 'HWCursor3', 'Motor1']),
             secondaryIcon: z.enum(['HWGear1']).optional(),
             tagName: z.string().optional(),
-            ioIndicators: z
-              .array(
-                z.object({
-                  label: z.string().min(1),
-                  tagName: z.string().min(1),
-                  role: z.enum(VISUAL_ROLES).optional(),
-                  invertDisplay: z.boolean().optional(),
-                })
-              )
-              .optional(),
+            ioIndicators: z.array(INDICATOR_ITEM_SCHEMA).optional(),
             kpi: z
               .object({
                 label: z.string().min(1),
@@ -918,60 +843,16 @@ export const HMI_TOOLS: HaiwellToolDefinition[] = [
           })
         )
         .optional(),
-      quickCommands: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            tagName: z.string().min(1),
-            role: z.enum(VISUAL_ROLES).optional(),
-          })
-        )
-        .optional(),
-      bottomReadouts: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            tagName: z.string().min(1),
-            unit: z.string().optional(),
-            precision: z.number().int().min(0).max(4).optional(),
-            role: z.enum(VISUAL_ROLES).optional(),
-          })
-        )
-        .optional(),
+      quickCommands: z.array(CMD_ITEM_SCHEMA).optional(),
+      bottomReadouts: z.array(READOUT_ITEM_SCHEMA).optional(),
       trendTagName: z.string().optional(),
       runIdTagName: z.string().optional(),
       sequenceCounters: z
         .array(z.object({ label: z.string().min(1), tagName: z.string().min(1) }))
         .optional(),
-      inputs: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            tagName: z.string().min(1),
-            role: z.enum(VISUAL_ROLES).optional(),
-            invertDisplay: z.boolean().optional(),
-          })
-        )
-        .optional(),
-      outputs: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            tagName: z.string().min(1),
-            role: z.enum(VISUAL_ROLES).optional(),
-          })
-        )
-        .optional(),
-      outputIndicators: z
-        .array(
-          z.object({
-            label: z.string().min(1),
-            tagName: z.string().min(1),
-            role: z.enum(VISUAL_ROLES).optional(),
-            invertDisplay: z.boolean().optional(),
-          })
-        )
-        .optional(),
+      inputs: z.array(INDICATOR_ITEM_SCHEMA).optional(),
+      outputs: z.array(CMD_ITEM_SCHEMA).optional(),
+      outputIndicators: z.array(INDICATOR_ITEM_SCHEMA).optional(),
       commTagName: z.string().min(1).optional(),
       commLabel: z.string().min(1).optional(),
       stationCounter: z
@@ -1033,15 +914,7 @@ export const HMI_TOOLS: HaiwellToolDefinition[] = [
       existingProjectMode: z.enum(['BLANK', 'MERGE', 'REPLACE_DISPLAYS']).default('BLANK'),
       deleteScreenNames: z.array(z.string().min(1)).default([]),
       windowTitleRegex: z.string().min(3).default('(?i)^Haiwell Cloud Scada\\[.*'),
-      uiaMap: z
-        .object({
-          windowTitleRegex: z.string().optional(),
-          projectBrowserAutoId: z.string().optional(),
-          toolboxAutoId: z.string().optional(),
-          canvasAutoId: z.string().optional(),
-          propertyGridAutoId: z.string().optional(),
-        })
-        .optional(),
+      uiaMap: z.object(UIA_MAP_BASE_FIELDS).optional(),
       catalogOverrides: z.record(z.string(), z.string()).optional(),
     }),
     sampleInput: {

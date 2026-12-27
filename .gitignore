@@ -1,5 +1,4 @@
 node_modules/
-build/
 dist/
 coverage/
 .DS_Store
@@ -9,7 +8,6 @@ coverage/
 
 # local/private artifacts
 *.pdf
-public/assets/aistudio/image_*
 __pycache__/
 *.pyc
 *.hwdev
@@ -17,5 +15,4 @@ __pycache__/
 *.hwExport
 .vscode/
 .idea/
-.env
 

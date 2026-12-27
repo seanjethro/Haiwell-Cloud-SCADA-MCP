@@ -11,10 +11,9 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { getMcpServerInstructions } from './createMcpServer';
 import {
   buildServerDiscoverResult,
-  decorate2026JsonRpcResponse,
-  evaluatePostCallUrlElicitation,
-  evaluatePreCallElicitation,
   extractMcpRequestContext,
+  finalize2026Result,
+  handle2026PreCall,
   type McpRequestContext,
 } from './mcp2026Protocol';
 import { normalizeAgentArgs, type ToolProfile } from './toolRegistry';
@@ -33,27 +32,7 @@ export async function connectStdioDualSpec(
     if (idKey && pending2026Contexts.has(idKey)) {
       const ctx = pending2026Contexts.get(idKey)!;
       pending2026Contexts.delete(idKey);
-
-      const resObj =
-        msg.result && typeof msg.result === 'object' && !Array.isArray(msg.result)
-          ? (msg.result as Record<string, unknown>)
-          : undefined;
-      if (resObj && resObj.structuredContent && typeof resObj.structuredContent === 'object') {
-        const urlElicit = evaluatePostCallUrlElicitation(
-          resObj.structuredContent as Record<string, unknown>,
-          ctx
-        );
-        if (urlElicit) {
-          return origSend({
-            jsonrpc: '2.0',
-            id: msg.id as string | number,
-            result: urlElicit,
-          } as unknown as Parameters<typeof origSend>[0]);
-        }
-      }
-
-      const decorated = decorate2026JsonRpcResponse(msg, ctx.protocolVersion);
-      return origSend(decorated as unknown as Parameters<typeof origSend>[0]);
+      return origSend(finalize2026Result(msg, ctx) as unknown as Parameters<typeof origSend>[0]);
     }
     return origSend(message);
   };
@@ -94,45 +73,15 @@ export async function connectStdioDualSpec(
               ? ({ ...(msg.params as Record<string, unknown>) } as Record<string, unknown>)
               : {};
           const normalizedArgs = normalizeAgentArgs(params.arguments);
-
-          if (ctx.is2026 && typeof params.name === 'string') {
-            const elicit = evaluatePreCallElicitation(params.name, normalizedArgs, ctx);
-            if (elicit.action === 'elicit' && elicit.inputRequiredResult) {
-              if (msg.id !== undefined && msg.id !== null) pending2026Contexts.delete(String(msg.id));
-              void origSend({
-                jsonrpc: '2.0',
-                id: msg.id ?? null,
-                result: elicit.inputRequiredResult,
-              } as unknown as Parameters<typeof origSend>[0]).catch((err) => {
-                console.error('[haiwell-cloud-scada-mcp] failed to send elicitation response:', err);
-              });
-              return;
-            }
-            if (elicit.action === 'cancelled') {
-              if (msg.id !== undefined && msg.id !== null) pending2026Contexts.delete(String(msg.id));
-              void origSend(
-                decorate2026JsonRpcResponse(
-                  {
-                    jsonrpc: '2.0',
-                    id: msg.id ?? null,
-                    result: {
-                      isError: false,
-                      content: [{ type: 'text', text: elicit.cancelMessage ?? 'Action cancelled.' }],
-                      structuredContent: { ok: false, cancelled: true, message: elicit.cancelMessage },
-                    },
-                  },
-                  ctx.protocolVersion
-                ) as unknown as Parameters<typeof origSend>[0]
-              ).catch((err) => {
-                console.error('[haiwell-cloud-scada-mcp] failed to send cancel response:', err);
-              });
-              return;
-            }
-            params.arguments = elicit.mergedArgs;
-          } else {
-            params.arguments = normalizedArgs;
+          const preCall = handle2026PreCall(msg, normalizedArgs, ctx);
+          if ('immediateResponse' in preCall) {
+            if (msg.id !== undefined && msg.id !== null) pending2026Contexts.delete(String(msg.id));
+            void origSend(preCall.immediateResponse as unknown as Parameters<typeof origSend>[0]).catch((err) => {
+              console.error('[haiwell-cloud-scada-mcp] failed to send elicitation/cancel response:', err);
+            });
+            return;
           }
-
+          params.arguments = preCall.mergedArgs;
           origOnMessage({ ...msg, params } as unknown as Parameters<typeof origOnMessage>[0]);
           return;
         }

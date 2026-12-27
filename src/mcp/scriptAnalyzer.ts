@@ -331,6 +331,23 @@ function collectPatternNames(pattern: AstNode | null | undefined, out: Set<strin
   }
 }
 
+function visitAstChildren(node: AstNode, visitor: (child: AstNode, key: string) => boolean | void): boolean {
+  for (const key of Object.keys(node)) {
+    if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue;
+    const val = node[key];
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (item && typeof item === 'object' && 'type' in item && visitor(item as AstNode, key)) {
+          return true;
+        }
+      }
+    } else if (val && typeof val === 'object' && 'type' in val && visitor(val as AstNode, key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function collectHoistedVars(node: AstNode | null | undefined, out: Set<string>): void {
   if (!node || typeof node !== 'object') return;
   if (node.type === 'FunctionDeclaration') {
@@ -346,19 +363,9 @@ function collectHoistedVars(node: AstNode | null | undefined, out: Set<string>):
       collectPatternNames(decl.id as AstNode, out);
     }
   }
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue;
-    const val = node[key];
-    if (Array.isArray(val)) {
-      for (const item of val) {
-        if (item && typeof item === 'object' && 'type' in item) {
-          collectHoistedVars(item as AstNode, out);
-        }
-      }
-    } else if (val && typeof val === 'object' && 'type' in val) {
-      collectHoistedVars(val as AstNode, out);
-    }
-  }
+  visitAstChildren(node, (child) => {
+    collectHoistedVars(child, out);
+  });
 }
 
 function isAlwaysTruthyTest(node: AstNode | null | undefined): boolean {
@@ -403,18 +410,7 @@ function loopBodyHasExit(node: AstNode | null | undefined, inNestedBreakTarget =
     node.type === 'ForStatement' ||
     node.type === 'ForInStatement' ||
     node.type === 'ForOfStatement';
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue;
-    const val = node[key];
-    if (Array.isArray(val)) {
-      if (val.some((item) => item && typeof item === 'object' && 'type' in item && loopBodyHasExit(item as AstNode, nextNested))) {
-        return true;
-      }
-    } else if (val && typeof val === 'object' && 'type' in val && loopBodyHasExit(val as AstNode, nextNested)) {
-      return true;
-    }
-  }
-  return false;
+  return visitAstChildren(node, (child) => loopBodyHasExit(child, nextNested));
 }
 
 function containsDateOrGetTimeCall(node: AstNode | null | undefined): boolean {
@@ -422,27 +418,14 @@ function containsDateOrGetTimeCall(node: AstNode | null | undefined): boolean {
   if (node.type === 'CallExpression') {
     const callee = node.callee as AstNode;
     const chain = getMemberChain(callee);
-    if (chain && (chain.join('.') === 'Date.now' || chain[chain.length - 1] === 'getTime')) {
+    if (chain && chain.join('.') === 'Date.now') {
       return true;
     }
     if (callee && callee.type === 'MemberExpression' && getMemberPropertyName(callee) === 'getTime') {
       return true;
     }
   }
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue;
-    const val = node[key];
-    if (Array.isArray(val)) {
-      for (const item of val) {
-        if (item && typeof item === 'object' && 'type' in item && containsDateOrGetTimeCall(item as AstNode)) {
-          return true;
-        }
-      }
-    } else if (val && typeof val === 'object' && 'type' in val && containsDateOrGetTimeCall(val as AstNode)) {
-      return true;
-    }
-  }
-  return false;
+  return visitAstChildren(node, containsDateOrGetTimeCall);
 }
 
 function isFeatureDetectionNode(parent: AstNode | null, parentKey: string | null): boolean {
@@ -462,18 +445,7 @@ function isFeatureDetectionNode(parent: AstNode | null, parentKey: string | null
 function astContainsIdentifierMatching(node: AstNode | null | undefined, re: RegExp): boolean {
   if (!node || typeof node !== 'object') return false;
   if (node.type === 'Identifier' && re.test(String(node.name))) return true;
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue;
-    const val = node[key];
-    if (Array.isArray(val)) {
-      if (val.some((item) => item && typeof item === 'object' && 'type' in item && astContainsIdentifierMatching(item as AstNode, re))) {
-        return true;
-      }
-    } else if (val && typeof val === 'object' && 'type' in val && astContainsIdentifierMatching(val as AstNode, re)) {
-      return true;
-    }
-  }
-  return false;
+  return visitAstChildren(node, (child) => astContainsIdentifierMatching(child, re));
 }
 
 export function validateHaiwellScript(
@@ -699,21 +671,23 @@ export function validateHaiwellScript(
       pushedScope = true;
     }
 
-    // Track static string variables, compound += string mutations & local object-literal variables
-    if (node.type === 'VariableDeclarator' && (node.id as AstNode)?.type === 'Identifier') {
-      const varName = String((node.id as AstNode).name);
-      const init = node.init as AstNode | null | undefined;
-      const staticStr = evalStaticStringExpr(init, trackedStrVars);
+    const updateTrackedVar = (varName: string, expr: AstNode | null | undefined) => {
+      const staticStr = evalStaticStringExpr(expr, trackedStrVars);
       if (staticStr !== undefined) {
         trackedStrVars.set(varName, staticStr);
         taintedStrVars.add(varName);
       } else {
         trackedStrVars.delete(varName);
-        if (init && !isSafeNumericIndexExpr(init, taintedStrVars)) {
+        if (expr && !isSafeNumericIndexExpr(expr, taintedStrVars)) {
           taintedStrVars.add(varName);
         }
       }
-      if (init?.type === 'ObjectExpression') localObjVars.add(varName);
+      if (expr?.type === 'ObjectExpression') localObjVars.add(varName);
+    };
+
+    // Track static string variables, compound += string mutations & local object-literal variables
+    if (node.type === 'VariableDeclarator' && (node.id as AstNode)?.type === 'Identifier') {
+      updateTrackedVar(String((node.id as AstNode).name), node.init as AstNode | null | undefined);
     } else if (
       node.type === 'AssignmentExpression' &&
       (node.operator === '=' || node.operator === '+=') &&
@@ -721,20 +695,11 @@ export function validateHaiwellScript(
     ) {
       const varName = String((node.left as AstNode).name);
       const right = node.right as AstNode | null | undefined;
-      const rightStr = evalStaticStringExpr(right, trackedStrVars);
       if (node.operator === '=') {
-        if (rightStr !== undefined) {
-          trackedStrVars.set(varName, rightStr);
-          taintedStrVars.add(varName);
-        } else {
-          trackedStrVars.delete(varName);
-          if (right && !isSafeNumericIndexExpr(right, taintedStrVars)) {
-            taintedStrVars.add(varName);
-          }
-        }
-        if (right?.type === 'ObjectExpression') localObjVars.add(varName);
+        updateTrackedVar(varName, right);
       } else {
         // Compound += string concatenation
+        const rightStr = evalStaticStringExpr(right, trackedStrVars);
         const prevStr = trackedStrVars.get(varName);
         if (prevStr !== undefined && rightStr !== undefined) {
           trackedStrVars.set(varName, prevStr + rightStr);
@@ -1017,19 +982,9 @@ export function validateHaiwellScript(
     }
 
     // Recurse into child nodes
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'start' || key === 'end' || key === 'type') continue;
-      const val = node[key];
-      if (Array.isArray(val)) {
-        for (const item of val) {
-          if (item && typeof item === 'object' && 'type' in item) {
-            walk(item as AstNode, node, key);
-          }
-        }
-      } else if (val && typeof val === 'object' && 'type' in val) {
-        walk(val as AstNode, node, key);
-      }
-    }
+    visitAstChildren(node, (child, key) => {
+      walk(child, node, key);
+    });
 
     if (pushedScope) {
       scopes.pop();

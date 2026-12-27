@@ -784,7 +784,7 @@ export async function executeCodeModeSandbox(
 // ────────────────────────────────────────────────────────────────────────────
 
 export const GATEWAY_DISCOVER_SCHEMA = {
-  query: z.string().max(120).optional().describe('Keyword search across all 76 Haiwell tools'),
+  query: z.string().max(120).optional().describe(`Keyword search across all ${HAIWELL_TOOLS.length} Haiwell tools`),
   domain: z
     .enum([
       'project',
@@ -856,7 +856,7 @@ export const GATEWAY_TOOL_SPECS = [
     name: 'haiwell_discover' as const,
     title: 'Discover Haiwell Tools & Schemas',
     description:
-      'Search all 76 Haiwell SCADA/PLC/HMI tools by keyword or domain, list all 15 domains, or hydrate compact/full JSON schemas for specific tool names on demand.',
+      `Search all ${HAIWELL_TOOLS.length} Haiwell SCADA/PLC/HMI tools by keyword or domain, list all 15 domains, or hydrate compact/full JSON schemas for specific tool names on demand.`,
     inputShape: GATEWAY_DISCOVER_SCHEMA,
     annotations: {
       title: 'Discover Haiwell Tools & Schemas',

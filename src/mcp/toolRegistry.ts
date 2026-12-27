@@ -24,6 +24,7 @@ import {
   type HaiwellToolDefinition,
 } from './tools/shared';
 import { defaultArtifactStore, type ArtifactStore } from './artifactStore';
+import { canonicalJson } from './humanApprovalGate';
 import type { HaiwellProjectStore } from './projectStore';
 import type { HaiwellDomain, ToolExecutionMode, ToolSafetyTier } from './types';
 
@@ -52,26 +53,6 @@ export interface McpToolAnnotations {
   openWorldHint: boolean;
 }
 
-const NON_IDEMPOTENT_TOOLS = new Set([
-  'haiwell_project_create',
-  'haiwell_project_import_hwdev',
-  'haiwell_project_snapshot_rollback',
-  'haiwell_entity_delete',
-  'haiwell_tag_read_write',
-  'haiwell_tag_batch_write',
-  'haiwell_alarm_manage',
-  'haiwell_recipe_manage',
-  'haiwell_simulation_step',
-  'haiwell_mqtt_exchange',
-  'haiwell_opcua_browse_read_write',
-  'haiwell_desktop_launch',
-  'haiwell_desktop_new_project',
-  'haiwell_desktop_deploy_hwexport',
-  'haiwell_desktop_compile_hwrun',
-  'haiwell_plc_live_write_gated',
-  'haiwell_release_package_build',
-]);
-
 export function getToolAnnotations(tool: HaiwellToolDefinition): McpToolAnnotations {
   const isRead = tool.safetyTier === 'read';
   const isDestructive =
@@ -82,10 +63,9 @@ export function getToolAnnotations(tool: HaiwellToolDefinition): McpToolAnnotati
     tool.name === 'haiwell_opcua_browse_read_write';
   const isIdempotent =
     isRead ||
-    (!NON_IDEMPOTENT_TOOLS.has(tool.name) &&
-      /(_upsert|_upsert_batch|_configure|_bind|_define|_save|_map|_policy|_solve|_library_manage|_design_audit)$/.test(
-        tool.name
-      ));
+    /(_upsert|_upsert_batch|_configure|_bind|_define|_save|_map|_policy|_solve|_library_manage|_design_audit)$/.test(
+      tool.name
+    );
   const isOpenWorld =
     tool.name === 'haiwell_mqtt_exchange' ||
     tool.name === 'haiwell_webhook_configure' ||
@@ -254,14 +234,6 @@ function getIdempotencyCache(store: HaiwellProjectStore): Map<string, InvokeTool
   return cache;
 }
 
-function stableJsonForHash(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map((v) => stableJsonForHash(v)).join(',')}]`;
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonForHash(obj[k])}`).join(',')}}`;
-}
-
 function resolveTargetProjectId(toolName: string, args: Record<string, unknown>): string {
   if (toolName === 'haiwell_entity_delete' && args.entityType === 'project' && typeof args.entityId === 'string') {
     return args.entityId;
@@ -333,7 +305,7 @@ export async function invokeHaiwellTool(
 
   const targetProjectIdPreview = resolveTargetProjectId(tool.name, argsForSchema);
   const argsSha256 = idempotencyKey
-    ? crypto.createHash('sha256').update(stableJsonForHash(argsForSchema)).digest('hex').slice(0, 16)
+    ? crypto.createHash('sha256').update(canonicalJson(argsForSchema)).digest('hex').slice(0, 16)
     : '';
   const idempotencyCacheKey = idempotencyKey
     ? `${tool.name}:${targetProjectIdPreview}:${argsSha256}:${idempotencyKey}`

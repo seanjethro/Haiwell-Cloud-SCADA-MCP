@@ -56,7 +56,7 @@ transports:
 
 ## Brownfield `.hwdev` Field Rules & Runtime Invariants (v3.50.x)
 1. **Encrypted `.hwdev` Access & Process Safety**:
-   - Haiwell `.hwdev` files are encrypted SQLite databases; never open them with standard `sqlite3`. Query or mutate only via 32-bit `C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe` loading `Scada.Project.dll` (`[Scada.Project.Data.ProjectSQLite]`) or via `haiwell_desktop_inspect_hwdev` / `haiwell_desktop_deploy_hwexport`.
+   - Haiwell `.hwdev` files are encrypted SQLite databases; never open them with standard `sqlite3`. Query or mutate only via 32-bit `C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe` loading `Scada.Project.dll` (`[Scada.Project.Data.ProjectSQLite]`) or via `haiwell_project_import_hwdev` / `haiwell_desktop_deploy_hwexport`.
    - Before any `.hwdev` write, verify `Get-Process -Name 'Scada*'` is empty (never overwrite `.hwdev` while `Scada.Develop.exe` has it open), create a timestamped `.hwdev.bak_*` backup, run `PRAGMA integrity_check`, and reset `UPDATE project SET IsCompiled = 0` after structural edits so Haiwell regenerates `RuntimeDocument` on the next Compile.
 2. **Preventing Counter Zero-Wipes on Multi-Slave RS-485 (`COM`)**:
    - In Haiwell `backmanage.exe`, hitting `InitErrorCount` consecutive read failures calls `CDevice::ClearData()`, overwriting every non-STRING PLC variable to `"0"` until `TryIntervalSecond` + reconnect completes.

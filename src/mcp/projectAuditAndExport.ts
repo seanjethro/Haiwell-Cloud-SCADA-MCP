@@ -10,13 +10,9 @@ import {
   validatePlcAddress,
   validateTagValueForType,
 } from "./plcAddressing";
-import {
-  validateFbdNetwork,
-  validateLadderGraph,
-  validateStructuredText,
-} from "./iec61131";
+import { validatePouSource } from "./iec61131";
 import { renderScreenToSvg, validateHmiScreen } from "./hmiGenerator";
-import { auditScreenSpatially, REAL_HAIWELL_350_TREE_NODES } from "./hmiSpatialEngine";
+import { REAL_HAIWELL_350_TREE_NODES } from "./hmiSpatialEngine";
 import { auditHmiScreenDesign } from "./hmiDesignSystem";
 import { compileProjectToHwExport } from "./hwExportCompiler";
 import { generateOpcUaNodeSet2Xml } from "./protocolAdapters";
@@ -299,12 +295,7 @@ export function runProjectSafetyAudit(project: HaiwellProject) {
 
   // 2. Validate IEC 61131-3 POUs (ST, LD, FBD)
   for (const pou of project.pous) {
-    const res =
-      pou.language === 'ST'
-        ? validateStructuredText(pou.source)
-        : pou.language === 'LD'
-          ? validateLadderGraph(pou.name, pou.source)
-          : validateFbdNetwork(pou.name, pou.source);
+    const res = validatePouSource(pou.language, pou.name, pou.source);
     if (!res.valid) {
       findings.push({
         code: 'AUD-IEC-INVALID',

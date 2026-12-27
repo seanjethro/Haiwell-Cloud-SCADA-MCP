@@ -11,14 +11,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { HaiwellProjectStore } from './projectStore';
 import { invokeHaiwellTool } from './toolRegistry';
-import { SERVER_VERSION } from './version';
-
-function makeStore() {
-  return new HaiwellProjectStore();
-}
 
 test('v2.9.0 P0-1: haiwell_project_import_hwrun imports unencrypted .hwrun SQLite & rejects encrypted .hwdev', async (t) => {
-  assert.equal(SERVER_VERSION, '2.14.0');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hwrun-test-'));
   const hwrunPath = path.join(tmpDir, 'sample.hwrun');
   const fakeHwdevPath = path.join(tmpDir, 'encrypted.hwdev');
@@ -35,7 +29,7 @@ test('v2.9.0 P0-1: haiwell_project_import_hwrun imports unencrypted .hwrun SQLit
       DatabaseSyncCtor = undefined;
     }
 
-    const store = makeStore();
+    const store = new HaiwellProjectStore();
     const encRes = await invokeHaiwellTool(
       'haiwell_project_import_hwrun',
       { filePath: fakeHwdevPath, projectId: 'prj_enc_fail', overwrite: true },
@@ -119,7 +113,7 @@ test('v2.9.0 P0-1: haiwell_project_import_hwrun imports unencrypted .hwrun SQLit
 });
 
 test('v2.9.0 P0-2: haiwell_tag_upsert_batch prevents silent cross-device overwrite & supports autoPrefixOnDeviceConflict', async () => {
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
   await invokeHaiwellTool(
     'haiwell_project_create',
     { id: 'prj_tag_guard', name: 'Tag Guard Test', overwrite: true },
@@ -175,7 +169,7 @@ test('v2.9.0 P0-2: haiwell_tag_upsert_batch prevents silent cross-device overwri
 });
 
 test('v2.9.0 P1-3: E-Stop simulation forces SIL1 and Modbus 0X output coils to safe state', async () => {
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
   await invokeHaiwellTool('haiwell_project_create', { id: 'prj_estop_v290', name: 'EStop Test', overwrite: true }, store);
   const dmRes = await invokeHaiwellTool(
     'haiwell_device_add',
@@ -218,7 +212,7 @@ test('v2.9.0 P1-3: E-Stop simulation forces SIL1 and Modbus 0X output coils to s
 });
 
 test('v2.9.0 AI-Design & P2: sections/GROUP_PANEL, discrete P&ID, styled SVG with clipPath, toolbox styles, internal W CSV, & brownfield UIA bridge', async () => {
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
   await invokeHaiwellTool(
     'haiwell_project_create',
     { id: 'prj_design_v290', name: 'Design v290', targetHardware: 'CLOUD_HMI_B7H', width: 1024, height: 600, startupScreenId: 'scr_sec_v290', overwrite: true },

@@ -29,6 +29,83 @@ import {
   type HaiwellToolDefinition,
 } from "./shared";
 
+function upsertWhere<T>(list: T[], predicate: (item: T) => boolean, item: T): void {
+  const idx = list.findIndex(predicate);
+  if (idx >= 0) list[idx] = item;
+  else list.push(item);
+}
+
+function upsertById<T extends { id: string }>(list: T[], item: T): void {
+  upsertWhere(list, (x) => x.id === item.id, item);
+}
+
+function assertActionTargetExists(
+  project: HaiwellProject,
+  actionType: 'OPEN_SCREEN' | 'WRITE_TAG' | 'RUN_SCRIPT' | 'DOWNLOAD_RECIPE' | 'SEND_WEBHOOK' | 'EXPORT_REPORT',
+  targetId: string,
+  prefix = 'Target',
+  options?: { actionValue?: number | boolean | string }
+): void {
+  if (actionType === 'WRITE_TAG') {
+    const t = getOwnTag(project, targetId);
+    if (!t) throw new Error(`${prefix} tag "${targetId}" does not exist.`);
+    if (t.access === 'RO') throw new Error(`${prefix} tag "${targetId}" is read-only.`);
+    if (options) {
+      if (options.actionValue === undefined) throw new Error('WRITE_TAG event trigger requires actionValue.');
+      const valCheck = validateTagValueForType(t.dataType, options.actionValue);
+      if (!valCheck.valid) throw new Error(`Invalid actionValue for "${t.name}": ${valCheck.error}`);
+    }
+  } else if (actionType === 'OPEN_SCREEN' && !project.screens.some((s) => s.id === targetId)) {
+    throw new Error(`${prefix} screen "${targetId}" does not exist.`);
+  } else if (actionType === 'RUN_SCRIPT' && !project.scripts.some((s) => s.id === targetId)) {
+    throw new Error(`${prefix} script "${targetId}" does not exist.`);
+  } else if (actionType === 'DOWNLOAD_RECIPE') {
+    const [grpId, recId] = targetId.split(':');
+    const grp = project.recipes.find((r) => r.id === grpId);
+    if (!grp || !grp.records.some((r) => r.recordId === recId)) {
+      throw new Error(`${prefix} recipe "${targetId}" not found (use format groupId:recordId).`);
+    }
+  } else if (actionType === 'SEND_WEBHOOK' && !project.webhooks.some((w) => w.id === targetId)) {
+    throw new Error(`${prefix} webhook "${targetId}" does not exist.`);
+  } else if (actionType === 'EXPORT_REPORT' && !project.reports.some((r) => r.id === targetId)) {
+    throw new Error(`${prefix} report "${targetId}" does not exist.`);
+  }
+}
+
+function assertSafeEndpointUrl(
+  rawUrl: string,
+  tlsRequired: boolean,
+  mode: { kind: 'WEBHOOK' } | { kind: 'REPORTING'; protocol: 'HTTP_REST' | 'MQTT' | 'SQL_DIRECT' | 'CUSTOM_TCP' }
+): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid endpointUrl "${rawUrl}".`);
+  }
+  if (mode.kind === 'WEBHOOK') {
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error(`SAFETY_BLOCK: Unsupported webhook protocol "${parsed.protocol}". Only https:// (or http:// when tlsRequired=false) is allowed.`);
+    }
+    if (tlsRequired && parsed.protocol !== 'https:') {
+      throw new Error('SAFETY_BLOCK: tlsRequired=true forbids non-HTTPS webhook URLs.');
+    }
+    if (isBlockedSsrfHost(parsed.hostname, { blockLoopback: true })) {
+      throw new Error(`SSRF_BLOCK: Forbidden loopback/metadata/link-local/unspecified host "${parsed.hostname}".`);
+    }
+  } else {
+    if (isBlockedSsrfHost(parsed.hostname, { blockLoopback: true })) {
+      throw new Error(`SSRF_BLOCKED: Data reporting server host "${parsed.hostname}" is blocked (loopback/metadata).`);
+    }
+    if (tlsRequired && mode.protocol === 'HTTP_REST' && parsed.protocol !== 'https:') {
+      throw new Error('HTTP_REST Data reporting server with tlsRequired=true must use https://.');
+    }
+    if (tlsRequired && mode.protocol === 'MQTT' && parsed.protocol !== 'mqtts:') {
+      throw new Error('MQTT Data reporting server with tlsRequired=true must use mqtts://.');
+    }
+  }
+}
+
 export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
   // =========================================================================
   // 6. HAIWELL JAVASCRIPT ENGINE & DECLARATIVE EVENT TRIGGERS
@@ -110,9 +187,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
         validated: true,
         updatedAt: new Date().toISOString(),
       };
-      const idx = project.scripts.findIndex((s) => s.id === script.id);
-      if (idx >= 0) project.scripts[idx] = script;
-      else project.scripts.push(script);
+      upsertById(project.scripts, script);
       store.saveProject(project);
       return { saved: true, script, validation };
     },
@@ -154,29 +229,8 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
       if ((input.condition === 'GT' || input.condition === 'LT' || input.condition === 'EQ') && input.threshold === undefined) {
         throw new Error(`Condition "${input.condition}" requires an explicit numeric threshold.`);
       }
-      if (input.actionType === 'WRITE_TAG') {
-        const t = getOwnTag(project, input.targetId);
-        if (!t) throw new Error(`Target tag "${input.targetId}" does not exist.`);
-        if (t.access === 'RO') throw new Error(`Target tag "${input.targetId}" is read-only.`);
-        if (input.actionValue === undefined) throw new Error('WRITE_TAG event trigger requires actionValue.');
-        const valCheck = validateTagValueForType(t.dataType, input.actionValue);
-        if (!valCheck.valid) throw new Error(`Invalid actionValue for "${t.name}": ${valCheck.error}`);
-      } else if (input.actionType === 'OPEN_SCREEN' && !project.screens.some((s) => s.id === input.targetId)) {
-        throw new Error(`Target screen "${input.targetId}" does not exist.`);
-      } else if (input.actionType === 'RUN_SCRIPT' && !project.scripts.some((s) => s.id === input.targetId)) {
-        throw new Error(`Target script "${input.targetId}" does not exist.`);
-      } else if (input.actionType === 'DOWNLOAD_RECIPE') {
-        const [grpId, recId] = input.targetId.split(':');
-        const grp = project.recipes.find((r) => r.id === grpId);
-        if (!grp || !grp.records.some((r) => r.recordId === recId)) {
-          throw new Error(`Target recipe "${input.targetId}" not found (use format groupId:recordId).`);
-        }
-      } else if (input.actionType === 'SEND_WEBHOOK' && !project.webhooks.some((w) => w.id === input.targetId)) {
-        throw new Error(`Target webhook "${input.targetId}" does not exist.`);
-      }
-      const idx = project.eventTriggers.findIndex((e) => e.id === input.id);
-      if (idx >= 0) project.eventTriggers[idx] = input;
-      else project.eventTriggers.push(input);
+      assertActionTargetExists(project, input.actionType, input.targetId, 'Target', { actionValue: input.actionValue });
+      upsertById(project.eventTriggers, input);
       store.saveProject(project);
       return { configured: true, eventTrigger: input };
     },
@@ -227,9 +281,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
         throw new Error(`Alarm tag "${input.tagName}" does not exist in project "${project.id}".`);
       }
       const alarm = { ...input, priority: input.priority as 1 | 2 | 3 | 4, enabled: true };
-      const idx = project.alarms.findIndex((a) => a.id === alarm.id);
-      if (idx >= 0) project.alarms[idx] = alarm;
-      else project.alarms.push(alarm);
+      upsertById(project.alarms, alarm);
       store.saveProject(project);
       return { configured: true, alarm, totalAlarms: project.alarms.length };
     },
@@ -384,9 +436,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
         return { bound: false, error: 'SAFETY_BLOCK: Remote MQTT write requires TLS enabled on broker config.' };
       }
       const binding = { ...input, qos: input.qos as 0 | 1 | 2 };
-      const idx = project.mqtt.bindings.findIndex((b) => b.id === binding.id);
-      if (idx >= 0) project.mqtt.bindings[idx] = binding;
-      else project.mqtt.bindings.push(binding);
+      upsertById(project.mqtt.bindings, binding);
       store.saveProject(project);
       return { bound: true, binding, topicValidation: topicCheck, samplePayload: buildMqttPayload(project, binding) };
     },
@@ -548,9 +598,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
           samplingIntervalMs: input.samplingIntervalMs,
           folderPath: input.folderPath,
         };
-        const idx = project.opcua.nodes.findIndex((n) => n.tagName === tag.name || n.nodeId === node.nodeId);
-        if (idx >= 0) project.opcua.nodes[idx] = node;
-        else project.opcua.nodes.push(node);
+        upsertWhere(project.opcua.nodes, (n) => n.tagName === tag.name || n.nodeId === node.nodeId, node);
         mapped.push(node);
       }
       store.saveProject(project);
@@ -734,9 +782,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
         group.tagNames = Array.from(new Set([...group.tagNames, ...input.tagNames]));
       }
       const rec = { ...input.record, values: sanitizedValues, updatedAt: new Date().toISOString() };
-      const rIdx = group.records.findIndex((r) => r.recordId === rec.recordId);
-      if (rIdx >= 0) group.records[rIdx] = rec;
-      else group.records.push(rec);
+      upsertWhere(group.records, (r) => r.recordId === rec.recordId, rec);
       store.saveProject(project);
       return { saved: true, group };
     },
@@ -781,9 +827,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
           updatedAt: new Date().toISOString(),
         };
         if (!input.dryRun) {
-          const idx = group.records.findIndex((r) => r.recordId === rec.recordId);
-          if (idx >= 0) group.records[idx] = rec;
-          else group.records.push(rec);
+          upsertWhere(group.records, (r) => r.recordId === rec.recordId, rec);
           store.saveProject(project);
         }
         return { uploaded: !input.dryRun, dryRun: input.dryRun, record: rec };
@@ -874,9 +918,8 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
           storageTarget: input.storageTarget,
           samples: [],
         };
-        const idx = project.trends.findIndex((t) => t.id === group.id);
-        if (idx >= 0) project.trends[idx] = { ...group, samples: project.trends[idx].samples };
-        else project.trends.push(group);
+        const existing = project.trends.find((t) => t.id === group.id);
+        upsertById(project.trends, existing ? { ...group, samples: existing.samples } : group);
         store.saveProject(project);
         return { configured: true, trendGroup: group };
       }
@@ -955,9 +998,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
         if (!hasOwnTag(project, m.tagName)) throw new Error(`Data-Link mapped tag "${m.tagName}" does not exist.`);
       }
       const cfg = { ...input, parameterizedOnly: true };
-      const idx = project.dataLinks.findIndex((d) => d.id === cfg.id);
-      if (idx >= 0) project.dataLinks[idx] = cfg;
-      else project.dataLinks.push(cfg);
+      upsertById(project.dataLinks, cfg);
       store.saveProject(project);
 
       const cols = cfg.columnMappings.map((c) => c.column).join(', ');
@@ -998,16 +1039,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
       tlsRequired: true,
     },
     handler: (input, store) => {
-      const parsed = new URL(input.url);
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-        throw new Error(`SAFETY_BLOCK: Unsupported webhook protocol "${parsed.protocol}". Only https:// (or http:// when tlsRequired=false) is allowed.`);
-      }
-      if (input.tlsRequired && parsed.protocol !== 'https:') {
-        throw new Error('SAFETY_BLOCK: tlsRequired=true forbids non-HTTPS webhook URLs.');
-      }
-      if (isBlockedSsrfHost(parsed.hostname, { blockLoopback: true })) {
-        throw new Error(`SSRF_BLOCK: Forbidden loopback/metadata/link-local/unspecified host "${parsed.hostname}".`);
-      }
+      assertSafeEndpointUrl(input.url, input.tlsRequired, { kind: 'WEBHOOK' });
       const testRendered = input.payloadTemplate.replace(/\{\{[A-Za-z0-9_]+\}\}/g, 'sample');
       try {
         JSON.parse(testRendered);
@@ -1015,9 +1047,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
         throw new Error('INVALID_PAYLOAD_TEMPLATE: payloadTemplate must produce valid JSON when {{placeholders}} are substituted.');
       }
       const project = store.getProject(input.projectId);
-      const idx = project.webhooks.findIndex((w) => w.id === input.id);
-      if (idx >= 0) project.webhooks[idx] = input;
-      else project.webhooks.push(input);
+      upsertById(project.webhooks, input);
       store.saveProject(project);
       return { configured: true, webhook: input };
     },
@@ -1057,27 +1087,8 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
       const cronCheck = validateCronExpression(input.cron);
       if (!cronCheck.valid) throw new Error(cronCheck.error);
       const project = store.getProject(input.projectId);
-      if (input.actionType === 'RUN_SCRIPT' && !project.scripts.some((s) => s.id === input.targetId)) {
-        throw new Error(`Scheduled target script "${input.targetId}" does not exist.`);
-      }
-      if (input.actionType === 'WRITE_TAG') {
-        const t = getOwnTag(project, input.targetId);
-        if (!t) throw new Error(`Scheduled target tag "${input.targetId}" does not exist.`);
-        if (t.access === 'RO') throw new Error(`Scheduled target tag "${input.targetId}" is read-only.`);
-      }
-      if (input.actionType === 'DOWNLOAD_RECIPE') {
-        const [grpId, recId] = input.targetId.split(':');
-        const grp = project.recipes.find((r) => r.id === grpId);
-        if (!grp || !grp.records.some((r) => r.recordId === recId)) {
-          throw new Error(`Scheduled target recipe "${input.targetId}" not found (use format groupId:recordId).`);
-        }
-      }
-      if (input.actionType === 'EXPORT_REPORT' && !project.reports.some((r) => r.id === input.targetId)) {
-        throw new Error(`Scheduled target report "${input.targetId}" does not exist.`);
-      }
-      const idx = project.schedules.findIndex((s) => s.id === input.id);
-      if (idx >= 0) project.schedules[idx] = input;
-      else project.schedules.push(input);
+      assertActionTargetExists(project, input.actionType, input.targetId, 'Scheduled target');
+      upsertById(project.schedules, input);
       store.saveProject(project);
       return { configured: true, schedule: input, totalSchedules: project.schedules.length };
     },
@@ -1122,9 +1133,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
       for (const c of input.columns) {
         if (!hasOwnTag(project, c.tagName)) throw new Error(`Report column tag "${c.tagName}" does not exist.`);
       }
-      const idx = project.reports.findIndex((r) => r.id === input.id);
-      if (idx >= 0) project.reports[idx] = input;
-      else project.reports.push(input);
+      upsertById(project.reports, input);
       store.saveProject(project);
       return { configured: true, report: input };
     },
@@ -1165,9 +1174,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
       if (input.alarmSnapshotTriggerId && !project.alarms.some((a) => a.id === input.alarmSnapshotTriggerId)) {
         throw new Error(`Alarm "${input.alarmSnapshotTriggerId}" not found.`);
       }
-      const idx = project.cameras.findIndex((c) => c.id === input.id);
-      if (idx >= 0) project.cameras[idx] = input;
-      else project.cameras.push(input);
+      upsertById(project.cameras, input);
       store.saveProject(project);
       return { bound: true, camera: input, totalCameras: project.cameras.length };
     },
@@ -1353,20 +1360,10 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
           throw new Error(`TAG_TRIGGER Data group requires an existing triggerTag.`);
         }
       }
-      const cfg = {
-        id: input.id,
-        name: input.name,
-        description: input.description,
-        tagNames: uniqueTags,
-        collectMode: input.collectMode,
-        intervalMs: input.intervalMs,
-        triggerTag: input.triggerTag,
-        enabled: input.enabled,
-      };
+      const { projectId: _pid, ...cfgRest } = input;
+      const cfg = { ...cfgRest, tagNames: uniqueTags };
       project.dataGroups = project.dataGroups ?? [];
-      const idx = project.dataGroups.findIndex((d) => d.id === cfg.id);
-      if (idx >= 0) project.dataGroups[idx] = cfg;
-      else project.dataGroups.push(cfg);
+      upsertById(project.dataGroups, cfg);
       store.saveProject(project);
       return { saved: true, dataGroup: cfg, totalDataGroups: project.dataGroups.length };
     },
@@ -1478,9 +1475,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
         return { projectId: project.id, fonts: project.fonts };
       }
       if (!input.font) throw new Error('UPSERT requires font definition.');
-      const idx = project.fonts.findIndex((f) => f.id === input.font!.id);
-      if (idx >= 0) project.fonts[idx] = input.font;
-      else project.fonts.push(input.font);
+      upsertById(project.fonts, input.font);
       store.saveProject(project);
       return { saved: true, font: input.font, totalFonts: project.fonts.length };
     },
@@ -1546,17 +1541,8 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
           );
         }
       }
-      project.rfid = {
-        enabled: input.enabled,
-        transport: input.transport,
-        portOrHost: input.portOrHost,
-        baudRate: input.baudRate,
-        uidTargetTag: input.uidTargetTag,
-        cardPresentTag: input.cardPresentTag,
-        autoLoginEnabled: input.autoLoginEnabled,
-        autoLogoutOnRemoveSec: input.autoLogoutOnRemoveSec,
-        cards: input.cards,
-      };
+      const { projectId: _pid, ...rfidCfg } = input;
+      project.rfid = rfidCfg;
       store.saveProject(project);
       return { configured: true, rfid: project.rfid };
     },
@@ -1613,9 +1599,7 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
           throw new Error(`SVG_SECURITY_REJECTED: ${svgError}`);
         }
       }
-      const idx = project.shapeLibrary.findIndex((s) => s.id === input.shape!.id);
-      if (idx >= 0) project.shapeLibrary[idx] = input.shape;
-      else project.shapeLibrary.push(input.shape);
+      upsertById(project.shapeLibrary, input.shape);
       store.saveProject(project);
       return { saved: true, shape: input.shape, totalShapes: project.shapeLibrary.length };
     },
@@ -1659,22 +1643,9 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
           throw new Error(`BARCODE_SCANNER targetTagName "${input.targetTagName}" must be STRING.`);
         }
       }
-      const per = {
-        id: input.id,
-        name: input.name,
-        kind: input.kind,
-        connection: input.connection,
-        portOrAddress: input.portOrAddress,
-        baudRate: input.baudRate,
-        targetTagName: input.targetTagName,
-        driverModel: input.driverModel,
-        autoBackupEnabled: input.autoBackupEnabled,
-        enabled: input.enabled,
-      };
+      const { projectId: _pid, ...per } = input;
       project.peripherals = project.peripherals ?? [];
-      const idx = project.peripherals.findIndex((p) => p.id === per.id);
-      if (idx >= 0) project.peripherals[idx] = per;
-      else project.peripherals.push(per);
+      upsertById(project.peripherals, per);
       store.saveProject(project);
       return { saved: true, peripheral: per, totalPeripherals: project.peripherals.length };
     },
@@ -1720,40 +1691,11 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
       if (missingGroups.length > 0) {
         throw new Error(`Unknown Data group ID(s): ${missingGroups.join(', ')}. Create them via haiwell_datagroup_configure first.`);
       }
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(input.endpointUrl);
-      } catch {
-        throw new Error(`Invalid endpointUrl "${input.endpointUrl}".`);
-      }
-      if (isBlockedSsrfHost(parsedUrl.hostname, { blockLoopback: true })) {
-        throw new Error(`SSRF_BLOCKED: Data reporting server host "${parsedUrl.hostname}" is blocked (loopback/metadata).`);
-      }
-      if (input.tlsRequired && input.protocol === 'HTTP_REST' && parsedUrl.protocol !== 'https:') {
-        throw new Error('HTTP_REST Data reporting server with tlsRequired=true must use https://.');
-      }
-      if (input.tlsRequired && input.protocol === 'MQTT' && parsedUrl.protocol !== 'mqtts:') {
-        throw new Error('MQTT Data reporting server with tlsRequired=true must use mqtts://.');
-      }
-      const cfg = {
-        id: input.id,
-        name: input.name,
-        protocol: input.protocol,
-        endpointUrl: input.endpointUrl,
-        dataGroupIds: [...new Set(input.dataGroupIds)],
-        reportMode: input.reportMode,
-        intervalMs: input.intervalMs,
-        tlsRequired: input.tlsRequired,
-        offlineBufferEnabled: input.offlineBufferEnabled,
-        offlineBufferMaxRecords: input.offlineBufferMaxRecords,
-        retryIntervalSec: input.retryIntervalSec,
-        authMode: input.authMode,
-        enabled: input.enabled,
-      };
+      assertSafeEndpointUrl(input.endpointUrl, input.tlsRequired, { kind: 'REPORTING', protocol: input.protocol });
+      const { projectId: _pid, ...cfgRest } = input;
+      const cfg = { ...cfgRest, dataGroupIds: [...new Set(input.dataGroupIds)] };
       project.dataReportingServers = project.dataReportingServers ?? [];
-      const idx = project.dataReportingServers.findIndex((s) => s.id === cfg.id);
-      if (idx >= 0) project.dataReportingServers[idx] = cfg;
-      else project.dataReportingServers.push(cfg);
+      upsertById(project.dataReportingServers, cfg);
       store.saveProject(project);
       return { saved: true, dataReportingServer: cfg };
     },
@@ -1807,16 +1749,8 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
       }
       project.cloudEnabled = input.enabled;
       project.networkProjectPort = input.networkProjectPort;
-      project.cloudMonitor = {
-        enabled: input.enabled,
-        platform: input.platform,
-        machineCode: input.machineCode,
-        networkProjectPort: input.networkProjectPort,
-        webScadaEnabled: input.webScadaEnabled,
-        mobileAppEnabled: input.mobileAppEnabled,
-        remoteAlarmPushEnabled: input.remoteAlarmPushEnabled,
-        monitoredTags: input.monitoredTags,
-      };
+      const { projectId: _pid, ...cloudMonitorCfg } = input;
+      project.cloudMonitor = cloudMonitorCfg;
       store.saveProject(project);
       return { configured: true, cloudMonitor: project.cloudMonitor };
     },
@@ -1862,21 +1796,9 @@ export const IIOT_OPS_TOOLS: HaiwellToolDefinition[] = [
       if (input.sourceType === 'MP3_FILE' && !/\.mp3$/i.test(input.filePathOrTtsText)) {
         throw new Error(`MP3_FILE audio clip must end with .mp3.`);
       }
-      const clip = {
-        id: input.id,
-        name: input.name,
-        sourceType: input.sourceType,
-        filePathOrTtsText: input.filePathOrTtsText,
-        volumePercent: input.volumePercent,
-        repeatCount: input.repeatCount,
-        triggerTag: input.triggerTag,
-        alarmPriority: input.alarmPriority,
-        enabled: input.enabled,
-      };
+      const { projectId: _pid, ...clip } = input;
       project.audioClips = project.audioClips ?? [];
-      const idx = project.audioClips.findIndex((a) => a.id === clip.id);
-      if (idx >= 0) project.audioClips[idx] = clip;
-      else project.audioClips.push(clip);
+      upsertById(project.audioClips, clip);
       store.saveProject(project);
       return { saved: true, audioClip: clip, totalAudioClips: project.audioClips.length };
     },

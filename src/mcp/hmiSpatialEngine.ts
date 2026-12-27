@@ -17,7 +17,7 @@
  *    with UIA read-back assertions (never pixel-dragging to exact coordinates!).
  */
 
-import { getGroupPanelHeaderHeight } from './hmiDesignSystem';
+import { findEnclosingPanel, findNearestFreeSlot, getGroupPanelHeaderHeight, rectsOverlap } from './hmiDesignSystem';
 import { detectWidgetCollisions, renderScreenToSvg, validateHmiScreen } from './hmiGenerator';
 import type {
   HaiwellProject,
@@ -345,30 +345,48 @@ export interface ToolboxComponentSpec {
   documentedModalFields: Record<string, string>;
 }
 
+const CARDINAL_PORTS = {
+  left: { rx: 0, ry: 0.5 },
+  right: { rx: 1, ry: 0.5 },
+  top: { rx: 0.5, ry: 0 },
+  bottom: { rx: 0.5, ry: 1 },
+};
+
+const TOOLBOX_DEFAULTS = {
+  toolboxNameVerified: true,
+  configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL' as const,
+  placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS' as const,
+};
+
+const NUMERIC_WIDGET_TYPES = new Set<HmiWidgetType>(['NUMERIC_DISPLAY', 'NUMERIC_INPUT', 'GAUGE', 'BAR_GRAPH']);
+
+type ToolboxSpecInput = Omit<
+  ToolboxComponentSpec,
+  'toolboxNameVerified' | 'configUiMethod' | 'placementMethod'
+>;
+
+function defineToolboxSpec(spec: ToolboxSpecInput): ToolboxComponentSpec {
+  return { ...TOOLBOX_DEFAULTS, ...spec };
+}
+
 export const HAIWELL_HMI_TOOLBOX: ToolboxComponentSpec[] = [
-  {
+  defineToolboxSpec({
     type: 'NUMERIC_DISPLAY',
     category: 'DISPLAY',
     graphicsLibraryCategory: 'Functional components',
     haiwellToolboxName: 'Numeric input/display',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/programmingProcess',
     defaultSize: { width: 168, height: 64 },
     minSize: { width: 96, height: 48 },
     interactive: false,
     allowedTagTypes: ['INT16', 'UINT16', 'INT32', 'UINT32', 'FLOAT32', 'FLOAT64', 'BCD16', 'BCD32'],
     documentedModalFields: { tagName: 'Read variable', precision: 'Decimal digits', integerDigits: 'Integer digits' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'NUMERIC_INPUT',
     category: 'CONTROL',
     graphicsLibraryCategory: 'Functional components',
     haiwellToolboxName: 'Numeric input/display',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/programmingProcess',
     defaultSize: { width: 168, height: 64 },
     minSize: { width: 96, height: 48 },
@@ -382,153 +400,123 @@ export const HAIWELL_HMI_TOOLBOX: ToolboxComponentSpec[] = [
       integerDigits: 'Integer digits',
       precision: 'Decimal digits',
     },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'BIT_BUTTON',
     category: 'CONTROL',
     graphicsLibraryCategory: 'Functional components',
     haiwellToolboxName: 'Bit switch',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/programmingProcess',
     defaultSize: { width: 136, height: 56 },
     minSize: { width: 64, height: 48 },
     interactive: true,
     allowedTagTypes: ['BOOL'],
     documentedModalFields: { tagName: 'Write variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'BIT_LAMP',
     category: 'DISPLAY',
     graphicsLibraryCategory: 'Functional components',
     haiwellToolboxName: 'Bit lamp',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/GPSFeatrue',
     defaultSize: { width: 120, height: 56 },
     minSize: { width: 48, height: 48 },
     interactive: false,
     allowedTagTypes: ['BOOL'],
     documentedModalFields: { tagName: 'Read variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'MULTI_STATE_INDICATOR',
     category: 'DISPLAY',
     graphicsLibraryCategory: 'Functional components',
     haiwellToolboxName: 'Word lamp',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/tuyuantwo',
     defaultSize: { width: 152, height: 56 },
     minSize: { width: 80, height: 48 },
     interactive: false,
     allowedTagTypes: ['INT16', 'UINT16', 'INT32', 'UINT32'],
     documentedModalFields: { tagName: 'Read variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'BAR_GRAPH',
     category: 'DISPLAY',
     graphicsLibraryCategory: 'Instrument·Cursor',
     haiwellToolboxName: 'Cursor 3',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/tuyuaneleven',
     defaultSize: { width: 224, height: 72 },
     minSize: { width: 112, height: 48 },
     interactive: false,
     allowedTagTypes: ['INT16', 'UINT16', 'INT32', 'UINT32', 'FLOAT32', 'FLOAT64'],
     documentedModalFields: { tagName: 'Read variable', min: 'Minimum', max: 'Maximum' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'GAUGE',
     category: 'DISPLAY',
     graphicsLibraryCategory: 'Instrument·Cursor',
     haiwellToolboxName: 'Instrument 3',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/tuyuaneleven',
     defaultSize: { width: 160, height: 144 },
     minSize: { width: 112, height: 112 },
     interactive: false,
     allowedTagTypes: ['INT16', 'UINT16', 'INT32', 'UINT32', 'FLOAT32', 'FLOAT64'],
     documentedModalFields: { tagName: 'Read variable', min: 'Minimum', max: 'Maximum' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'TANK',
     category: 'PID_EQUIPMENT',
     graphicsLibraryCategory: 'Tank',
     haiwellToolboxName: 'Reactor 25',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/programmingProcess',
     defaultSize: { width: 144, height: 128 },
     minSize: { width: 96, height: 88 },
     interactive: false,
     allowedTagTypes: ['INT16', 'UINT16', 'FLOAT32', 'FLOAT64'],
-    ports: { left: { rx: 0, ry: 0.5 }, right: { rx: 1, ry: 0.5 }, top: { rx: 0.5, ry: 0 }, bottom: { rx: 0.5, ry: 1 } },
+    ports: CARDINAL_PORTS,
     documentedModalFields: { tagName: 'Read variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'PUMP',
     category: 'PID_EQUIPMENT',
     graphicsLibraryCategory: 'Motor·Blade',
     haiwellToolboxName: 'Blade 6',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/tuyuanfifteen',
     defaultSize: { width: 136, height: 88 },
     minSize: { width: 88, height: 64 },
     interactive: true,
     allowedTagTypes: ['BOOL', 'INT16', 'UINT16'],
-    ports: { left: { rx: 0, ry: 0.5 }, right: { rx: 1, ry: 0.5 }, top: { rx: 0.5, ry: 0 }, bottom: { rx: 0.5, ry: 1 } },
+    ports: CARDINAL_PORTS,
     documentedModalFields: { tagName: 'Read variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'VALVE',
     category: 'PID_EQUIPMENT',
     graphicsLibraryCategory: 'Valve',
     haiwellToolboxName: 'Valve1',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://en.haiwell.com/download/list-631.html',
     defaultSize: { width: 136, height: 88 },
     minSize: { width: 88, height: 64 },
     interactive: true,
     allowedTagTypes: ['BOOL', 'FLOAT32', 'INT16', 'UINT16'],
-    ports: { left: { rx: 0, ry: 0.5 }, right: { rx: 1, ry: 0.5 }, top: { rx: 0.5, ry: 0 }, bottom: { rx: 0.5, ry: 1 } },
+    ports: CARDINAL_PORTS,
     documentedModalFields: { tagName: 'Read variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'PIPELINE',
     category: 'PID_EQUIPMENT',
     graphicsLibraryCategory: 'Trace·Pipe',
     haiwellToolboxName: 'Pipe 1',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://en.haiwell.com/download/list-631.html',
     defaultSize: { width: 160, height: 16 },
     minSize: { width: 24, height: 8 },
     interactive: false,
     allowedTagTypes: ['BOOL', 'FLOAT32', 'INT16'],
     documentedModalFields: { tagName: 'Read variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'TREND_CHART',
     category: 'CHART_HISTORIAN',
     graphicsLibraryCategory: 'Advanced controls',
     haiwellToolboxName: 'Tendency chart',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/trend',
     defaultSize: { width: 400, height: 192 },
     minSize: { width: 240, height: 120 },
@@ -538,15 +526,12 @@ export const HAIWELL_HMI_TOOLBOX: ToolboxComponentSpec[] = [
       tabBasic: 'Basic (time span up to 1440 min)',
       tabDataSource: 'Data source (Historical data: max 32 curves from local Data group; Real-time data: max 16 curves, 0.1s sampling)',
     },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'ALARM_BANNER',
     category: 'ALARM_RECIPE',
     graphicsLibraryCategory: 'Advanced controls',
     haiwellToolboxName: 'New alarm table',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/alarmView',
     defaultSize: { width: 1240, height: 48 },
     minSize: { width: 300, height: 40 },
@@ -556,30 +541,24 @@ export const HAIWELL_HMI_TOOLBOX: ToolboxComponentSpec[] = [
       style: 'Alarm table style (merged tabs or separate tables); use Marquee for scrolling single-line ticker',
       filter: 'Display settings (by Alarm group / Alarm level)',
     },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'RECIPE_SELECTOR',
     category: 'ALARM_RECIPE',
     graphicsLibraryCategory: 'Advanced controls',
     haiwellToolboxName: 'Drop down box(pop-up)',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/tuyuannine',
     defaultSize: { width: 280, height: 144 },
     minSize: { width: 160, height: 80 },
     interactive: true,
     allowedTagTypes: ['STRING', 'INT16', 'UINT16'],
     documentedModalFields: { tagName: 'Write variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'CAMERA_VIEW',
     category: 'DISPLAY',
     graphicsLibraryCategory: 'Advanced controls',
     haiwellToolboxName: 'Camera View',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/RTSP',
     hardwareCompatibilityNote: 'Per official Haiwell RTSP docs: RTSP Camera display is ONLY supported on D7/D10/D15 PRO and A7/A10/A15 PRO series HMIs (H.264 stream added under Peripheral -> Add camera). Not supported on B7H.',
     defaultSize: { width: 320, height: 200 },
@@ -587,15 +566,12 @@ export const HAIWELL_HMI_TOOLBOX: ToolboxComponentSpec[] = [
     interactive: false,
     allowedTagTypes: ['STRING'],
     documentedModalFields: { cameraBinding: 'Select peripheral camera (Peripheral -> Add camera -> RTSP)' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'DATA_TABLE',
     category: 'CHART_HISTORIAN',
     graphicsLibraryCategory: 'Advanced controls',
     haiwellToolboxName: 'Historical data report table',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/graphicofHistoryRecord',
     defaultSize: { width: 400, height: 192 },
     minSize: { width: 200, height: 120 },
@@ -605,15 +581,12 @@ export const HAIWELL_HMI_TOOLBOX: ToolboxComponentSpec[] = [
       tabBasic: 'Basic (History record group, Initial query span min, File location USB/SD card, Auto refresh)',
       tabAppearance: 'Appearance (Header/Table/Grid/Border/Text colors & font sizes)',
     },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'NAV_BAR',
     category: 'NAVIGATION',
     graphicsLibraryCategory: 'Functional components',
     haiwellToolboxName: 'Function button',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/Usersecurity',
     defaultSize: { width: 1240, height: 48 },
     minSize: { width: 240, height: 44 },
@@ -622,110 +595,92 @@ export const HAIWELL_HMI_TOOLBOX: ToolboxComponentSpec[] = [
     documentedModalFields: {
       functionAction: 'Function selection (Screen jump / User login / User management / Clear data / Execute task)',
     },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'LABEL',
     category: 'DISPLAY',
     graphicsLibraryCategory: 'Functional components',
     haiwellToolboxName: 'Text input/display',
-    toolboxNameVerified: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/GPSFeatrue',
     defaultSize: { width: 160, height: 32 },
     minSize: { width: 48, height: 24 },
     interactive: false,
     allowedTagTypes: ['STRING'],
     documentedModalFields: { tagName: 'Read variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'FACEPLATE_INSTANCE',
     category: 'CONTROL',
     graphicsLibraryCategory: 'Shape·Panel',
     haiwellToolboxName: 'Panel 2',
-    toolboxNameVerified: true,
     visualStyle: 'FLAT_ISA101',
     isa101Recommended: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/programmingProcess',
     defaultSize: { width: 240, height: 120 },
     minSize: { width: 96, height: 64 },
     interactive: true,
     allowedTagTypes: ['BOOL', 'INT16', 'FLOAT32'],
     documentedModalFields: { container: 'Panel container grouped with child components' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'STATION',
     category: 'PID_EQUIPMENT',
     graphicsLibraryCategory: 'Shape·Panel',
     haiwellToolboxName: 'Panel 2',
-    toolboxNameVerified: true,
     visualStyle: 'FLAT_ISA101',
     isa101Recommended: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/programmingProcess',
     defaultSize: { width: 168, height: 104 },
     minSize: { width: 112, height: 64 },
     interactive: true,
     allowedTagTypes: ['BOOL', 'INT16', 'UINT16', 'FLOAT32'],
-    ports: { left: { rx: 0, ry: 0.5 }, right: { rx: 1, ry: 0.5 }, top: { rx: 0.5, ry: 0 }, bottom: { rx: 0.5, ry: 1 } },
+    ports: CARDINAL_PORTS,
     documentedModalFields: { tagName: 'Read variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'CONVEYOR',
     category: 'PID_EQUIPMENT',
     graphicsLibraryCategory: 'Advanced controls',
     haiwellToolboxName: 'Conveyor belt 1',
-    toolboxNameVerified: true,
     visualStyle: 'SCHEMATIC_VECTOR',
     isa101Recommended: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/programmingProcess',
     defaultSize: { width: 168, height: 72 },
     minSize: { width: 104, height: 48 },
     interactive: false,
     allowedTagTypes: ['BOOL', 'INT16', 'UINT16'],
-    ports: { left: { rx: 0, ry: 0.5 }, right: { rx: 1, ry: 0.5 }, top: { rx: 0.5, ry: 0 }, bottom: { rx: 0.5, ry: 1 } },
+    ports: CARDINAL_PORTS,
     documentedModalFields: { tagName: 'Read variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'ACTUATOR',
     category: 'PID_EQUIPMENT',
     graphicsLibraryCategory: 'Motor·Blade',
     haiwellToolboxName: 'Blade 6',
-    toolboxNameVerified: true,
     visualStyle: 'SCHEMATIC_VECTOR',
     isa101Recommended: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/tuyuanfifteen',
     defaultSize: { width: 136, height: 88 },
     minSize: { width: 88, height: 64 },
     interactive: true,
     allowedTagTypes: ['BOOL', 'INT16', 'UINT16'],
-    ports: { left: { rx: 0, ry: 0.5 }, right: { rx: 1, ry: 0.5 }, top: { rx: 0.5, ry: 0 }, bottom: { rx: 0.5, ry: 1 } },
+    ports: CARDINAL_PORTS,
     documentedModalFields: { tagName: 'Read variable' },
-  },
-  {
+  }),
+  defineToolboxSpec({
     type: 'GROUP_PANEL',
     category: 'DISPLAY',
     graphicsLibraryCategory: 'Shape·Panel',
     haiwellToolboxName: 'Panel 2',
-    toolboxNameVerified: true,
     visualStyle: 'FLAT_ISA101',
     isa101Recommended: true,
-    configUiMethod: 'DOUBLE_CLICK_OR_RIGHT_CLICK_PROPERTY_MODAL',
-    placementMethod: 'CLICK_TOOLBOX_THEN_DRAG_BOUNDING_BOX_ON_CANVAS',
     officialDocUrl: 'https://help.haiwell.com/docs/programmingProcess',
     defaultSize: { width: 320, height: 160 },
     minSize: { width: 120, height: 64 },
     interactive: false,
     allowedTagTypes: ['BOOL', 'INT16', 'FLOAT32', 'STRING'],
     documentedModalFields: { container: 'Section group panel framing related widgets' },
-  },
+  }),
 ];
 
 const TOOLBOX_BY_TYPE = new Map(HAIWELL_HMI_TOOLBOX.map((c) => [c.type, c]));
@@ -966,7 +921,6 @@ export function compilePidScreen(
   // Reserve vertical band at bottom of canvas for return recirculation pipelines if needed
   const pipeChannelReserve = 36;
   const equipAreaH = Math.max(120, usableH - pipeChannelReserve);
-  const NUMERIC_WIDGET_TYPES = new Set<HmiWidgetType>(['NUMERIC_DISPLAY', 'NUMERIC_INPUT', 'GAUGE', 'BAR_GRAPH']);
 
   columns.forEach((colNodes, colIdx) => {
     const rowSlotH = Math.floor(equipAreaH / Math.max(1, colNodes.length));
@@ -1049,14 +1003,8 @@ export function compilePidScreen(
   let returnLaneIdx = 0;
 
   input.edges.forEach((edge, idx) => {
-    const src = nodeWidgetMap.get(edge.from);
-    const dst = nodeWidgetMap.get(edge.to);
-    if (!src) {
-      throw new Error(`P&ID edge "${edge.id ?? idx + 1}" references unknown source node "${edge.from}".`);
-    }
-    if (!dst) {
-      throw new Error(`P&ID edge "${edge.id ?? idx + 1}" references unknown target node "${edge.to}".`);
-    }
+    const src = nodeWidgetMap.get(edge.from)!;
+    const dst = nodeWidgetMap.get(edge.to)!;
     const pipeId = edge.id ?? `pipe_${idx + 1}_${edge.from}_to_${edge.to}`;
     const isBackEdge = backEdgeSet.has(`${edge.from}->${edge.to}`);
     const srcRank = rank.get(edge.from) ?? 0;
@@ -1494,32 +1442,12 @@ export function solveAndRepairScreenLayout(
   };
 
   const panels = screen.widgets.filter((w) => w.type === 'GROUP_PANEL');
-  const panelById = new Map<string, HmiWidget>(panels.map((p) => [p.id, p]));
 
   // Map every non-panel widget to its smallest enclosing GROUP_PANEL (if any) BEFORE moving widgets
   const parentPanelOf = new Map<string, HmiWidget>();
   for (const w of screen.widgets) {
-    if (w.type === 'GROUP_PANEL') continue;
-    if (w.parentGroupId && panelById.has(w.parentGroupId)) {
-      parentPanelOf.set(w.id, panelById.get(w.parentGroupId)!);
-      continue;
-    }
-    const cx = w.x + w.width / 2;
-    const cy = w.y + w.height / 2;
-    let bestPanel: HmiWidget | null = null;
-    let smallestArea = Infinity;
-    for (const p of panels) {
-      if (cx >= p.x && cx <= p.x + p.width && cy >= p.y && cy <= p.y + p.height) {
-        const area = p.width * p.height;
-        if (area < smallestArea) {
-          smallestArea = area;
-          bestPanel = p;
-        }
-      }
-    }
-    if (bestPanel) {
-      parentPanelOf.set(w.id, bestPanel);
-    }
+    const parent = findEnclosingPanel(screen.widgets, w, panels);
+    if (parent) parentPanelOf.set(w.id, parent);
   }
 
   // Only anchor ALARM_BANNER at screen top if it is NOT nested inside a GROUP_PANEL
@@ -1611,25 +1539,10 @@ export function solveAndRepairScreenLayout(
   if (alarmBanner) placed.push(alarmBanner);
   for (const nav of bottomNavs) placed.push(nav);
 
-  const rectsOverlap = (
-    a: { x: number; y: number; width: number; height: number },
-    b: { x: number; y: number; width: number; height: number }
-  ): boolean => {
-    const xOv = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
-    const yOv = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
-    return xOv > 0 && yOv > 0;
-  };
-
   const overlapsPlaced = (
     cand: { x: number; y: number; width: number; height: number },
     ignorePanels: boolean
-  ): boolean => {
-    for (const o of placed) {
-      if (ignorePanels && o.type === 'GROUP_PANEL') continue;
-      if (rectsOverlap(cand, o)) return true;
-    }
-    return false;
-  };
+  ): boolean => placed.some((o) => (!ignorePanels || o.type !== 'GROUP_PANEL') && rectsOverlap(cand, o));
 
   // Phase 1: Place GROUP_PANEL containers first and track any panel shift deltas for their children
   const panelShift = new Map<string, { dx: number; dy: number }>();
@@ -1644,27 +1557,18 @@ export function solveAndRepairScreenLayout(
     p.y = Math.max(panelMinY, Math.min(p.y, Math.max(panelMinY, panelMaxY - p.height)));
 
     if (overlapsPlaced(p, false)) {
-      let bestX = p.x;
-      let bestY = p.y;
-      let bestDist = Infinity;
-      for (const stepPx of [GRID_STEP * 2, GRID_STEP]) {
-        for (let y = panelMinY; y <= panelMaxY - p.height; y += stepPx) {
-          for (let x = 4; x <= screen.width - 4 - p.width; x += stepPx) {
-            if (!overlapsPlaced({ x, y, width: p.width, height: p.height }, false)) {
-              const dist = Math.hypot(x - origX, y - origY);
-              if (dist < bestDist) {
-                bestDist = dist;
-                bestX = x;
-                bestY = y;
-              }
-            }
-          }
-        }
-        if (bestDist < Infinity) break;
-      }
-      if (bestDist < Infinity) {
-        p.x = bestX;
-        p.y = bestY;
+      const slot = findNearestFreeSlot(
+        p.width,
+        p.height,
+        origX,
+        origY,
+        { minX: 4, maxX: screen.width - 4, minY: panelMinY, maxY: panelMaxY },
+        [GRID_STEP * 2, GRID_STEP],
+        (cand) => overlapsPlaced(cand, false)
+      );
+      if (slot) {
+        p.x = slot.x;
+        p.y = slot.y;
       }
     }
 
@@ -1717,27 +1621,18 @@ export function solveAndRepairScreenLayout(
       w.y = Math.max(innerMinY, Math.min(w.y, innerMaxY - w.height));
 
       if (overlapsPlaced(w, true)) {
-        let bestX = w.x;
-        let bestY = w.y;
-        let bestDist = Infinity;
-        for (const stepPx of [GRID_STEP, 4, 2]) {
-          for (let y = innerMinY; y <= innerMaxY - w.height; y += stepPx) {
-            for (let x = innerMinX; x <= innerMaxX - w.width; x += stepPx) {
-              if (!overlapsPlaced({ x, y, width: w.width, height: w.height }, true)) {
-                const dist = Math.hypot(x - origX, y - origY);
-                if (dist < bestDist) {
-                  bestDist = dist;
-                  bestX = x;
-                  bestY = y;
-                }
-              }
-            }
-          }
-          if (bestDist < Infinity) break;
-        }
-        if (bestDist < Infinity) {
-          w.x = bestX;
-          w.y = bestY;
+        const slot = findNearestFreeSlot(
+          w.width,
+          w.height,
+          origX,
+          origY,
+          { minX: innerMinX, maxX: innerMaxX, minY: innerMinY, maxY: innerMaxY },
+          [GRID_STEP, 4, 2],
+          (cand) => overlapsPlaced(cand, true)
+        );
+        if (slot) {
+          w.x = slot.x;
+          w.y = slot.y;
         }
       }
 
@@ -1764,27 +1659,18 @@ export function solveAndRepairScreenLayout(
     w.y = clampSnapped(w.y, minY, maxY - w.height);
 
     if (overlapsPlaced(w, false)) {
-      let bestX = w.x;
-      let bestY = w.y;
-      let bestDist = Infinity;
-      for (const stepPx of [GRID_STEP * 2, GRID_STEP]) {
-        for (let y = clampSnapped(minY, minY, maxY - w.height); y <= maxY - w.height; y += stepPx) {
-          for (let x = pad; x <= screen.width - pad - w.width; x += stepPx) {
-            if (!overlapsPlaced({ x, y, width: w.width, height: w.height }, false)) {
-              const dist = Math.hypot(x - origX, y - origY);
-              if (dist < bestDist) {
-                bestDist = dist;
-                bestX = x;
-                bestY = y;
-              }
-            }
-          }
-        }
-        if (bestDist < Infinity) break;
-      }
-      if (bestDist < Infinity) {
-        w.x = bestX;
-        w.y = bestY;
+      const slot = findNearestFreeSlot(
+        w.width,
+        w.height,
+        origX,
+        origY,
+        { minX: pad, maxX: screen.width - pad, minY: clampSnapped(minY, minY, maxY - w.height), maxY },
+        [GRID_STEP * 2, GRID_STEP],
+        (cand) => overlapsPlaced(cand, false)
+      );
+      if (slot) {
+        w.x = slot.x;
+        w.y = slot.y;
       }
     }
 
@@ -2020,28 +1906,246 @@ export interface DesktopBridgePlan {
   pywinautoScript: string;
 }
 
-/**
- * Compiles a validated HMI screen into:
- * 1) An intermediate structured layout plan (`haiwell.scada.screen.v2`) — explicitly noting
- *    that real `.hwdev` files are encrypted proprietary binaries and cannot be directly written offline.
- * 2) A calibrated Windows UI Automation (`pywinauto`) script aligned with official Haiwell
- *    Cloud SCADA documentation (`https://help.haiwell.com/docs/programmingProcess`):
- *    - Resolves unverified Graphics Library placeholders via `catalogOverrides` or `haiwell_graphics_catalog_dump.json`
- *    - Resolves WinForms dialog inputs via adjacent-Label bounding-box geometry (`resolve_input_near_label`)
- *    - Places every widget AND draws every P&ID pipe segment (`draw_pipes`)
- *    - Saves `.hwdev` (`Ctrl+S`) and optionally launches Offline simulation (`F6`).
- */
-export function compileDesktopAutomationBridge(
+const PY_LOAD_CATALOG_OVERRIDES = [
+  `def load_graphics_catalog_overrides(path: str = "haiwell_graphics_catalog_dump.json") -> dict:`,
+  `    if not os.path.exists(path):`,
+  `        return {}`,
+  `    with open(path, "r", encoding="utf-8") as fh:`,
+  `        data = json.load(fh)`,
+  `    return data.get("overrides", {}) if isinstance(data, dict) else {}`,
+].join('\n');
+
+const PY_ESCAPE_SEND_KEYS = [
+  `def escape_send_keys(text: str) -> str:`,
+  `    return re.sub(r"([+^%~(){}])", r"{\\1}", str(text))`,
+].join('\n');
+
+function pyConnectHaiwellLines(regexExpr: string, indent = '    '): string[] {
+  return [
+    `${indent}try:`,
+    `${indent}    app = Application(backend="uia").connect(title_re=${regexExpr}, visible_only=True, found_index=0)`,
+    `${indent}except Exception:`,
+    `${indent}    app = Application(backend="uia").connect(title_re=${regexExpr}, found_index=0)`,
+    `${indent}win = app.window(title_re=${regexExpr}, visible_only=True, top_level_only=True, found_index=0)`,
+    `${indent}if not win.exists(timeout=1.5):`,
+    `${indent}    win = app.window(title_re=${regexExpr}, found_index=0)`,
+  ];
+}
+
+const PY_RESOLVE_INPUT_HELPERS = [
+  `def _is_visible_ctrl(ctrl) -> bool:`,
+  `    try:`,
+  `        if hasattr(ctrl, "is_visible") and not ctrl.is_visible():`,
+  `            return False`,
+  `        r = ctrl.rectangle()`,
+  `        return r.width() > 0 and r.height() > 0`,
+  `    except Exception:`,
+  `        return False`,
+  ``,
+  `def resolve_input_near_label(dlg, label: str):`,
+  `    """Finds the visible WinForms Edit/ComboBox/CheckBox/Spinner closest to the right of a matching Text label."""`,
+  `    exact_pat = re.compile(rf"^\\s*{re.escape(label)}\\s*:?\\s*$", re.IGNORECASE)`,
+  `    sub_pat = re.compile(re.escape(label), re.IGNORECASE)`,
+  `    # Check direct visible CheckBox match first (e.g. 'Input', 'Always Collect')`,
+  `    for cb in dlg.descendants(control_type="CheckBox"):`,
+  `        if _is_visible_ctrl(cb) and (exact_pat.match(cb.window_text() or "") or sub_pat.search(cb.window_text() or "")):`,
+  `            return cb`,
+  `    all_texts = [c for c in dlg.descendants(control_type="Text") if _is_visible_ctrl(c)]`,
+  `    labels = [c for c in all_texts if exact_pat.match(c.window_text() or "")]`,
+  `    if not labels:`,
+  `        labels = [c for c in all_texts if sub_pat.search(c.window_text() or "")]`,
+  `    if labels:`,
+  `        lr = labels[0].rectangle()`,
+  `        l_mid_y = (lr.top + lr.bottom) / 2.0`,
+  `        best, best_score = None, float("inf")`,
+  `        for ctype in ("Edit", "ComboBox", "CheckBox", "Spinner"):`,
+  `            for ctrl in dlg.descendants(control_type=ctype):`,
+  `                if not _is_visible_ctrl(ctrl):`,
+  `                    continue`,
+  `                cr = ctrl.rectangle()`,
+  `                c_mid_y = (cr.top + cr.bottom) / 2.0`,
+  `                dy = abs(c_mid_y - l_mid_y)`,
+  `                dx = cr.left - lr.right`,
+  `                if dy <= 24 and dx >= -8:`,
+  `                    score = dy * 10.0 + max(0.0, dx)`,
+  `                    if score < best_score:`,
+  `                        best_score = score`,
+  `                        best = ctrl`,
+  `        if best is not None:`,
+  `            return best`,
+  `        # Fallback: vertical label positioned directly ABOVE the input box (e.g. 'Picture name' in Property Setting)`,
+  `        v_best, v_score = None, float("inf")`,
+  `        for ctype in ("Edit", "ComboBox", "CheckBox", "Spinner"):`,
+  `            for ctrl in dlg.descendants(control_type=ctype):`,
+  `                if not _is_visible_ctrl(ctrl):`,
+  `                    continue`,
+  `                cr = ctrl.rectangle()`,
+  `                dy = cr.top - lr.bottom`,
+  `                x_overlap = min(cr.right, lr.right) - max(cr.left, lr.left)`,
+  `                dx = abs(cr.left - lr.left)`,
+  `                if -4 <= dy <= 42 and (x_overlap > 0 or dx <= 80):`,
+  `                    score = max(0.0, dy) * 10.0 + dx`,
+  `                    if score < v_score:`,
+  `                        v_score = score`,
+  `                        v_best = ctrl`,
+  `        if v_best is not None:`,
+  `            return v_best`,
+  `    for ctype in ("Edit", "ComboBox", "CheckBox"):`,
+  `        direct = dlg.child_window(title_re=f"(?i).*{re.escape(label)}.*", control_type=ctype, found_index=0)`,
+  `        if direct.exists(timeout=0.5) and _is_visible_ctrl(direct):`,
+  `            return direct`,
+  `    return None`,
+].join('\n');
+
+function pyCanvasAndPipeHelpers(hasExplicitDims: boolean): string {
+  const sigDims = hasExplicitDims ? 'screen_w: int, screen_h: int, ' : '';
+  const wExpr = hasExplicitDims ? 'screen_w' : 'SCREEN_WIDTH';
+  const hExpr = hasExplicitDims ? 'screen_h' : 'SCREEN_HEIGHT';
+  const callDims = hasExplicitDims ? 'screen_w, screen_h, ' : '';
+  const importMouse = hasExplicitDims ? [`    from pywinauto import mouse`] : [];
+  const logPipe = hasExplicitDims ? [] : [`        print(f"[OK] Pipe {pipe['pipeId']} ({pipe['fluid']}, {len(pts)} waypoints) drawn")`];
+  return [
+    `def map_canvas_point(canvas_rect, ${sigDims}x: int, y: int, canvas_ctrl=None):`,
+    `    # Subtract scrollbar/non-client chrome insets so mapped points land inside drawable canvas`,
+    `    inset_r, inset_b = 18, 18`,
+    `    if canvas_ctrl is not None:`,
+    `        try:`,
+    `            vsb = canvas_ctrl.child_window(control_type="ScrollBar", found_index=0)`,
+    `            if not vsb.exists(timeout=0.1):`,
+    `                inset_r, inset_b = 4, 4`,
+    `        except Exception:`,
+    `            pass`,
+    `    usable_w = max(1.0, float(canvas_rect.width() - inset_r))`,
+    `    usable_h = max(1.0, float(canvas_rect.height() - inset_b))`,
+    `    return (int(canvas_rect.left + 2 + x * (usable_w / float(${wExpr}))), int(canvas_rect.top + 2 + y * (usable_h / float(${hExpr}))))`,
+    ``,
+    `def _select_pipe_tool(toolbox, win=None):`,
+    `    cat_link = toolbox.child_window(title_re=r"(?i)^Trace[·.]Pipe$", control_type="Hyperlink", found_index=0)`,
+    `    if cat_link.exists(timeout=1.5):`,
+    `        cat_link.click_input()`,
+    `        time.sleep(0.15)`,
+    `    pipe_item = toolbox.child_window(title_re=r"(?i)^Pipe 1$", control_type="ListItem", found_index=0)`,
+    `    if not pipe_item.exists(timeout=0.8) and win is not None:`,
+    `        pipe_item = win.child_window(auto_id="tbrSymbolControl", found_index=0).child_window(title_re=r"(?i)^Pipe 1$", control_type="Button", found_index=0)`,
+    `    if not pipe_item.exists(timeout=0.8):`,
+    `        raise RuntimeError("Could not locate 'Pipe 1' in Trace·Pipe Graphics library category.")`,
+    `    pipe_item.click_input()`,
+    `    time.sleep(0.1)`,
+    ``,
+    `def draw_pipes(toolbox, canvas_rect, ${sigDims}pipe_steps, win=None, canvas_ctrl=None):`,
+    ...importMouse,
+    `    if not pipe_steps:`,
+    `        return`,
+    `    for pipe in pipe_steps:`,
+    `        pts = pipe.get("waypoints", [])`,
+    `        for idx in range(len(pts) - 1):`,
+    `            # Re-select Pipe 1 before EVERY segment because Haiwell exits draw mode after one drag`,
+    `            _select_pipe_tool(toolbox, win)`,
+    `            p1 = map_canvas_point(canvas_rect, ${callDims}pts[idx]["x"], pts[idx]["y"], canvas_ctrl)`,
+    `            p2 = map_canvas_point(canvas_rect, ${callDims}pts[idx + 1]["x"], pts[idx + 1]["y"], canvas_ctrl)`,
+    `            # Guarantee non-zero drag bounding box thickness (>= 8px) for straight H/V pipe segments`,
+    `            x1, y1 = p1`,
+    `            x2, y2 = p2`,
+    `            if abs(y2 - y1) < 8:`,
+    `                y1 -= 4`,
+    `                y2 += 4`,
+    `            if abs(x2 - x1) < 8:`,
+    `                x1 -= 4`,
+    `                x2 += 4`,
+    `            mouse.press(coords=(x1, y1))`,
+    `            time.sleep(0.04)`,
+    `            mouse.release(coords=(x2, y2))`,
+    `            time.sleep(0.08)`,
+    ...logPipe,
+  ].join('\n');
+}
+
+function pyVerifyToolboxLines(indent: string, stepsExpr: string): string[] {
+  return [
+    `${indent}unresolved = []`,
+    `${indent}for st in ${stepsExpr}:`,
+    `${indent}    if not st.get("toolboxNameVerified"):`,
+    `${indent}        override = catalog_overrides.get(st["widgetId"]) or catalog_overrides.get(st["toolboxItemName"])`,
+    `${indent}        if override:`,
+    `${indent}            st["toolboxItemName"] = override`,
+    `${indent}            st["toolboxNameVerified"] = True`,
+    `${indent}        else:`,
+    `${indent}            unresolved.append(f"{st['widgetId']} ({st['graphicsLibraryCategory']}: {st['toolboxItemName']})")`,
+    `${indent}if unresolved:`,
+    `${indent}    raise RuntimeError("Unverified Graphics Library placeholder items detected: " + ", ".join(unresolved) + ". Pass catalogOverrides or add overrides to haiwell_graphics_catalog_dump.json.")`,
+  ];
+}
+
+function pyPlaceWidgetLoopLines(opts: {
+  indent: string;
+  stepsExpr: string;
+  mapDimArgs: string;
+  setFn: string;
+  verifyAssertions: boolean;
+  okLogExpr: string;
+  modalErrExpr: string;
+}): string[] {
+  const { indent, stepsExpr, mapDimArgs, setFn, verifyAssertions, okLogExpr, modalErrExpr } = opts;
+  const assertionLines = verifyAssertions
+    ? [
+        `${indent}    for k, v in st["postConditionAssertions"].items():`,
+        `${indent}        ctrl = resolve_input_near_label(dlg, k)`,
+        `${indent}        if ctrl is None:`,
+        `${indent}            raise RuntimeError(f"Post-condition field {k!r} not found on {st['widgetId']}")`,
+        `${indent}        actual = _read_control_value(ctrl)`,
+        `${indent}        assert actual and actual == str(v), f"Mismatch on {st['widgetId']}.{k}: {actual!r} != {v!r}"`,
+      ]
+    : [];
+  return [
+    `${indent}active_cat = None`,
+    `${indent}for st in ${stepsExpr}:`,
+    `${indent}    cat = st.get("graphicsLibraryCategory")`,
+    `${indent}    if cat and cat != active_cat:`,
+    `${indent}        cat_link = toolbox.child_window(title_re=f"(?i)^{re.escape(cat)}$", control_type="Hyperlink", found_index=0)`,
+    `${indent}        if cat_link.exists(timeout=1.5):`,
+    `${indent}            cat_link.click_input()`,
+    `${indent}            time.sleep(0.15)`,
+    `${indent}            active_cat = cat`,
+    `${indent}    item = toolbox.child_window(title_re=f"(?i)^{re.escape(st['toolboxItemName'])}$", control_type="ListItem", found_index=0)`,
+    `${indent}    if not item.exists(timeout=1.0):`,
+    `${indent}        item = win.child_window(auto_id="tbrSymbolControl", found_index=0).child_window(title_re=f"(?i)^{re.escape(st['toolboxItemName'])}$", control_type="Button", found_index=0)`,
+    `${indent}    if not item.exists(timeout=1.0):`,
+    `${indent}        raise RuntimeError(f"Could not find Graphics library item {st['toolboxItemName']!r} in category {cat!r}")`,
+    `${indent}    item.click_input()`,
+    `${indent}    time.sleep(0.10)`,
+    `${indent}    b = st["canvasBounds"]`,
+    `${indent}    p1 = map_canvas_point(canvas_rect, ${mapDimArgs}b["x"], b["y"], canvas)`,
+    `${indent}    p2 = map_canvas_point(canvas_rect, ${mapDimArgs}b["x"] + b["width"], b["y"] + b["height"], canvas)`,
+    `${indent}    mouse.press(coords=p1)`,
+    `${indent}    time.sleep(0.05)`,
+    `${indent}    mouse.release(coords=p2)`,
+    `${indent}    time.sleep(0.12)`,
+    `${indent}    mid = ((p1[0] + p2[0]) // 2, (p1[1] + p2[1]) // 2)`,
+    `${indent}    mouse.double_click(coords=mid)`,
+    `${indent}    time.sleep(0.20)`,
+    `${indent}    dlg = app.window(title_re="(?i).*(Property|Setting|Attribute).*", found_index=0)`,
+    `${indent}    if not dlg.exists(timeout=2.5):`,
+    `${indent}        raise RuntimeError(${modalErrExpr})`,
+    `${indent}    for k, v in st["modalFieldWrites"].items():`,
+    `${indent}        ${setFn}(dlg, k, v)`,
+    ...assertionLines,
+    `${indent}    ok_btn = dlg.child_window(title_re="(?i)^(OK|Confirm)$", control_type="Button", found_index=0)`,
+    `${indent}    if not ok_btn.exists(timeout=1.5):`,
+    `${indent}        raise RuntimeError(f"OK button not found in Property modal for {st['widgetId']}")`,
+    `${indent}    ok_btn.click_input()`,
+    `${indent}    print(${okLogExpr})`,
+  ];
+}
+
+function compileScreenBridgeSteps(
   screen: HmiScreen,
   knownTags: Record<string, TagDefinition>,
   options: {
-    windowTitleRegex?: string;
-    uiaMap?: DesktopUiaMap;
     knownScreenIds?: Set<string>;
     targetHardware?: HaiwellTargetHardware;
     catalogOverrides?: Record<string, string>;
   } = {}
-): DesktopBridgePlan {
+) {
   const validation = validateHmiScreen(screen, knownTags, options);
   if (!validation.valid) {
     throw new Error(
@@ -2067,7 +2171,6 @@ export function compileDesktopAutomationBridge(
     }
 
     const modalFieldWrites: Record<string, string | number | boolean> = {};
-    const NUMERIC_MODAL_TYPES = new Set<HmiWidgetType>(['NUMERIC_DISPLAY', 'NUMERIC_INPUT', 'GAUGE', 'BAR_GRAPH']);
     if (w.label) modalFieldWrites['Display text'] = w.label;
     if (w.tagName) {
       if (w.type === 'BIT_BUTTON' || (w.writeEnabled && w.type !== 'NUMERIC_INPUT')) {
@@ -2082,7 +2185,7 @@ export function compileDesktopAutomationBridge(
     if (w.unit) modalFieldWrites['Unit'] = w.unit;
     if (w.min !== undefined) modalFieldWrites['Minimum'] = w.min;
     if (w.max !== undefined) modalFieldWrites['Maximum'] = w.max;
-    if (w.precision !== undefined && NUMERIC_MODAL_TYPES.has(w.type)) {
+    if (w.precision !== undefined && NUMERIC_WIDGET_TYPES.has(w.type)) {
       modalFieldWrites['Decimal digits'] = w.precision;
     }
     if (w.targetScreenId) modalFieldWrites['Target display'] = w.targetScreenId;
@@ -2125,6 +2228,34 @@ export function compileDesktopAutomationBridge(
     waypoints: p.waypoints,
   }));
 
+  return { components, unverifiedToolboxItems, uiaExecutionSteps, pipeSteps };
+}
+
+/**
+ * Compiles a validated HMI screen into:
+ * 1) An intermediate structured layout plan (`haiwell.scada.screen.v2`) — explicitly noting
+ *    that real `.hwdev` files are encrypted proprietary binaries and cannot be directly written offline.
+ * 2) A calibrated Windows UI Automation (`pywinauto`) script aligned with official Haiwell
+ *    Cloud SCADA documentation (`https://help.haiwell.com/docs/programmingProcess`):
+ *    - Resolves unverified Graphics Library placeholders via `catalogOverrides` or `haiwell_graphics_catalog_dump.json`
+ *    - Resolves WinForms dialog inputs via adjacent-Label bounding-box geometry (`resolve_input_near_label`)
+ *    - Places every widget AND draws every P&ID pipe segment (`draw_pipes`)
+ *    - Saves `.hwdev` (`Ctrl+S`) and optionally launches Offline simulation (`F6`).
+ */
+export function compileDesktopAutomationBridge(
+  screen: HmiScreen,
+  knownTags: Record<string, TagDefinition>,
+  options: {
+    windowTitleRegex?: string;
+    uiaMap?: DesktopUiaMap;
+    knownScreenIds?: Set<string>;
+    targetHardware?: HaiwellTargetHardware;
+    catalogOverrides?: Record<string, string>;
+  } = {}
+): DesktopBridgePlan {
+  const { components, unverifiedToolboxItems, uiaExecutionSteps, pipeSteps } =
+    compileScreenBridgeSteps(screen, knownTags, options);
+
   // Real Haiwell Cloud Scada 3.50.x title bar: "Haiwell Cloud Scada[3.50.x] - C:\...\<Project>.hwdev"
   const winRegex = options.windowTitleRegex ?? options.uiaMap?.windowTitleRegex ?? '(?i)^Haiwell Cloud Scada\\[.*';
   const defaultUiaMap = {
@@ -2166,12 +2297,7 @@ export function compileDesktopAutomationBridge(
     `            merged.update({k: v for k, v in json.load(fh).items() if v})`,
     `    return merged`,
     ``,
-    `def load_graphics_catalog_overrides(path: str = "haiwell_graphics_catalog_dump.json") -> dict:`,
-    `    if not os.path.exists(path):`,
-    `        return {}`,
-    `    with open(path, "r", encoding="utf-8") as fh:`,
-    `        data = json.load(fh)`,
-    `    return data.get("overrides", {}) if isinstance(data, dict) else {}`,
+    PY_LOAD_CATALOG_OVERRIDES,
     ``,
     `def resolve_pane(win, auto_id: str, fallback_title: str, pane_label: str):`,
     `    if auto_id:`,
@@ -2184,71 +2310,9 @@ export function compileDesktopAutomationBridge(
     `            return ctrl`,
     `    raise RuntimeError(f"Could not locate Haiwell {pane_label} pane (auto_id={auto_id!r}, title={fallback_title!r}). Run calibrate_haiwell_uia.py first.")`,
     ``,
-    `def escape_send_keys(text: str) -> str:`,
-    `    return re.sub(r"([+^%~(){}])", r"{\\1}", text)`,
+    PY_ESCAPE_SEND_KEYS,
     ``,
-    `def _is_visible_ctrl(ctrl) -> bool:`,
-    `    try:`,
-    `        if hasattr(ctrl, "is_visible") and not ctrl.is_visible():`,
-    `            return False`,
-    `        r = ctrl.rectangle()`,
-    `        return r.width() > 0 and r.height() > 0`,
-    `    except Exception:`,
-    `        return False`,
-    ``,
-    `def resolve_input_near_label(dlg, label: str):`,
-    `    """Finds the visible WinForms Edit/ComboBox/CheckBox/Spinner closest to the right of a matching Text label."""`,
-    `    exact_pat = re.compile(rf"^\\s*{re.escape(label)}\\s*:?\\s*$", re.IGNORECASE)`,
-    `    sub_pat = re.compile(re.escape(label), re.IGNORECASE)`,
-    `    # Check direct visible CheckBox match first (e.g. 'Input', 'Always Collect')`,
-    `    for cb in dlg.descendants(control_type="CheckBox"):`,
-    `        if _is_visible_ctrl(cb) and (exact_pat.match(cb.window_text() or "") or sub_pat.search(cb.window_text() or "")):`,
-    `            return cb`,
-    `    all_texts = [c for c in dlg.descendants(control_type="Text") if _is_visible_ctrl(c)]`,
-    `    labels = [c for c in all_texts if exact_pat.match(c.window_text() or "")]`,
-    `    if not labels:`,
-    `        labels = [c for c in all_texts if sub_pat.search(c.window_text() or "")]`,
-    `    if labels:`,
-    `        lr = labels[0].rectangle()`,
-    `        l_mid_y = (lr.top + lr.bottom) / 2.0`,
-    `        best, best_score = None, float("inf")`,
-    `        for ctype in ("Edit", "ComboBox", "CheckBox", "Spinner"):`,
-    `            for ctrl in dlg.descendants(control_type=ctype):`,
-    `                if not _is_visible_ctrl(ctrl):`,
-    `                    continue`,
-    `                cr = ctrl.rectangle()`,
-    `                c_mid_y = (cr.top + cr.bottom) / 2.0`,
-    `                dy = abs(c_mid_y - l_mid_y)`,
-    `                dx = cr.left - lr.right`,
-    `                if dy <= 24 and dx >= -8:`,
-    `                    score = dy * 10.0 + max(0.0, dx)`,
-    `                    if score < best_score:`,
-    `                        best_score = score`,
-    `                        best = ctrl`,
-    `        if best is not None:`,
-    `            return best`,
-    `        # Fallback: vertical label positioned directly ABOVE the input box (e.g. 'Picture name' in Property Setting)`,
-    `        v_best, v_score = None, float("inf")`,
-    `        for ctype in ("Edit", "ComboBox", "CheckBox", "Spinner"):`,
-    `            for ctrl in dlg.descendants(control_type=ctype):`,
-    `                if not _is_visible_ctrl(ctrl):`,
-    `                    continue`,
-    `                cr = ctrl.rectangle()`,
-    `                dy = cr.top - lr.bottom`,
-    `                x_overlap = min(cr.right, lr.right) - max(cr.left, lr.left)`,
-    `                dx = abs(cr.left - lr.left)`,
-    `                if -4 <= dy <= 42 and (x_overlap > 0 or dx <= 80):`,
-    `                    score = max(0.0, dy) * 10.0 + dx`,
-    `                    if score < v_score:`,
-    `                        v_score = score`,
-    `                        v_best = ctrl`,
-    `        if v_best is not None:`,
-    `            return v_best`,
-    `    for ctype in ("Edit", "ComboBox", "CheckBox"):`,
-    `        direct = dlg.child_window(title_re=f"(?i).*{re.escape(label)}.*", control_type=ctype, found_index=0)`,
-    `        if direct.exists(timeout=0.5) and _is_visible_ctrl(direct):`,
-    `            return direct`,
-    `    return None`,
+    PY_RESOLVE_INPUT_HELPERS,
     ``,
     `def _read_control_value(ctrl) -> str:`,
     `    try:`,
@@ -2311,131 +2375,29 @@ export function compileDesktopAutomationBridge(
     `        time.sleep(0.1 * attempt)`,
     `    raise RuntimeError(f"UIA verification failed for modal field {prop_name}: expected={expected_str!r}")`,
     ``,
-    `def map_canvas_point(canvas_rect, x: int, y: int, canvas_ctrl=None):`,
-    `    # Subtract scrollbar/non-client chrome insets so mapped points land inside drawable canvas`,
-    `    inset_r, inset_b = 18, 18`,
-    `    if canvas_ctrl is not None:`,
-    `        try:`,
-    `            vsb = canvas_ctrl.child_window(control_type="ScrollBar", found_index=0)`,
-    `            if not vsb.exists(timeout=0.1):`,
-    `                inset_r, inset_b = 4, 4`,
-    `        except Exception:`,
-    `            pass`,
-    `    usable_w = max(1.0, float(canvas_rect.width() - inset_r))`,
-    `    usable_h = max(1.0, float(canvas_rect.height() - inset_b))`,
-    `    scale_x = usable_w / float(SCREEN_WIDTH)`,
-    `    scale_y = usable_h / float(SCREEN_HEIGHT)`,
-    `    return (int(canvas_rect.left + 2 + x * scale_x), int(canvas_rect.top + 2 + y * scale_y))`,
+    pyCanvasAndPipeHelpers(false),
     ``,
     `def verify_toolbox_items(steps, catalog_overrides):`,
-    `    unresolved = []`,
-    `    for st in steps:`,
-    `        if not st.get("toolboxNameVerified"):`,
-    `            override = catalog_overrides.get(st["widgetId"]) or catalog_overrides.get(st["toolboxItemName"])`,
-    `            if override:`,
-    `                st["toolboxItemName"] = override`,
-    `                st["toolboxNameVerified"] = True`,
-    `            else:`,
-    `                unresolved.append(f"{st['widgetId']} ({st['graphicsLibraryCategory']}: {st['toolboxItemName']})")`,
-    `    if unresolved:`,
-    `        raise RuntimeError("Unverified Graphics Library placeholder items detected: " + ", ".join(unresolved) + ". Pass catalogOverrides or add overrides to haiwell_graphics_catalog_dump.json.")`,
-    ``,
-    `def _select_pipe_tool(toolbox, win=None):`,
-    `    cat_link = toolbox.child_window(title_re=r"(?i)^Trace[·.]Pipe$", control_type="Hyperlink", found_index=0)`,
-    `    if cat_link.exists(timeout=1.5):`,
-    `        cat_link.click_input()`,
-    `        time.sleep(0.15)`,
-    `    pipe_item = toolbox.child_window(title_re=r"(?i)^Pipe 1$", control_type="ListItem", found_index=0)`,
-    `    if not pipe_item.exists(timeout=0.8) and win is not None:`,
-    `        pipe_item = win.child_window(auto_id="tbrSymbolControl", found_index=0).child_window(title_re=r"(?i)^Pipe 1$", control_type="Button", found_index=0)`,
-    `    if not pipe_item.exists(timeout=0.8):`,
-    `        raise RuntimeError("Could not locate 'Pipe 1' in Trace·Pipe Graphics library category.")`,
-    `    pipe_item.click_input()`,
-    `    time.sleep(0.1)`,
-    ``,
-    `def draw_pipes(toolbox, canvas_rect, pipe_steps, win=None, canvas_ctrl=None):`,
-    `    if not pipe_steps:`,
-    `        return`,
-    `    for pipe in pipe_steps:`,
-    `        pts = pipe.get("waypoints", [])`,
-    `        for idx in range(len(pts) - 1):`,
-    `            # Re-select Pipe 1 before EVERY segment because Haiwell exits draw mode after one drag`,
-    `            _select_pipe_tool(toolbox, win)`,
-    `            p1 = map_canvas_point(canvas_rect, pts[idx]["x"], pts[idx]["y"], canvas_ctrl)`,
-    `            p2 = map_canvas_point(canvas_rect, pts[idx + 1]["x"], pts[idx + 1]["y"], canvas_ctrl)`,
-    `            # Guarantee non-zero drag bounding box thickness (>= 8px) for straight H/V pipe segments`,
-    `            x1, y1 = p1`,
-    `            x2, y2 = p2`,
-    `            if abs(y2 - y1) < 8:`,
-    `                y1 -= 4`,
-    `                y2 += 4`,
-    `            if abs(x2 - x1) < 8:`,
-    `                x1 -= 4`,
-    `                x2 += 4`,
-    `            mouse.press(coords=(x1, y1))`,
-    `            time.sleep(0.04)`,
-    `            mouse.release(coords=(x2, y2))`,
-    `            time.sleep(0.08)`,
-    `        print(f"[OK] Pipe {pipe['pipeId']} ({pipe['fluid']}, {len(pts)} waypoints) drawn")`,
+    ...pyVerifyToolboxLines('    ', 'steps'),
     ``,
     `def build_hmi_screen(run_offline_sim: bool = False):`,
     `    uia = load_uia_map()`,
     `    catalog_overrides = load_graphics_catalog_overrides()`,
     `    verify_toolbox_items(STEPS, catalog_overrides)`,
-    `    try:`,
-    `        app = Application(backend="uia").connect(title_re=uia["windowTitleRegex"], visible_only=True, found_index=0)`,
-    `    except Exception:`,
-    `        app = Application(backend="uia").connect(title_re=uia["windowTitleRegex"], found_index=0)`,
-    `    win = app.window(title_re=uia["windowTitleRegex"], visible_only=True, top_level_only=True, found_index=0)`,
-    `    if not win.exists(timeout=1.5):`,
-    `        win = app.window(title_re=uia["windowTitleRegex"], found_index=0)`,
+    ...pyConnectHaiwellLines('uia["windowTitleRegex"]'),
     `    win.set_focus()`,
     `    toolbox = resolve_pane(win, uia.get("toolboxAutoId", "") or "SymbolPanel", uia.get("toolboxTitle", "Graphics library"), "Graphics library")`,
     `    canvas = resolve_pane(win, uia.get("canvasAutoId", "") or "vectorControl1", "${screen.name}", "Display Canvas")`,
     `    canvas_rect = canvas.rectangle()`,
-    ``,
-    `    active_cat = None`,
-    `    for step in STEPS:`,
-    `        cat = step.get("graphicsLibraryCategory")`,
-    `        if cat and cat != active_cat:`,
-    `            cat_link = toolbox.child_window(title_re=f"(?i)^{re.escape(cat)}$", control_type="Hyperlink", found_index=0)`,
-    `            if cat_link.exists(timeout=1.5):`,
-    `                cat_link.click_input()`,
-    `                time.sleep(0.15)`,
-    `                active_cat = cat`,
-    `        item = toolbox.child_window(title_re=f"(?i)^{re.escape(step['toolboxItemName'])}$", control_type="ListItem", found_index=0)`,
-    `        if not item.exists(timeout=1.0):`,
-    `            item = win.child_window(auto_id="tbrSymbolControl", found_index=0).child_window(title_re=f"(?i)^{re.escape(step['toolboxItemName'])}$", control_type="Button", found_index=0)`,
-    `        if not item.exists(timeout=1.0):`,
-    `            raise RuntimeError(f"Could not find Graphics library item {step['toolboxItemName']!r} in category {cat!r}")`,
-    `        item.click_input()`,
-    `        time.sleep(0.10)`,
-    `        b = step["canvasBounds"]`,
-    `        p1 = map_canvas_point(canvas_rect, b["x"], b["y"], canvas)`,
-    `        p2 = map_canvas_point(canvas_rect, b["x"] + b["width"], b["y"] + b["height"], canvas)`,
-    `        mouse.press(coords=p1)`,
-    `        time.sleep(0.05)`,
-    `        mouse.release(coords=p2)`,
-    `        time.sleep(0.12)`,
-    `        mid = ((p1[0] + p2[0]) // 2, (p1[1] + p2[1]) // 2)`,
-    `        mouse.double_click(coords=mid)`,
-    `        time.sleep(0.20)`,
-    `        dlg = app.window(title_re="(?i).*(Property|Setting|Attribute).*", found_index=0)`,
-    `        if not dlg.exists(timeout=2.5):`,
-    `            raise RuntimeError(f"Property modal failed to open for widget {step['widgetId']} ({step['toolboxItemName']})")`,
-    `        for k, v in step["modalFieldWrites"].items():`,
-    `            set_and_verify_property(dlg, k, v)`,
-    `        for k, v in step["postConditionAssertions"].items():`,
-    `            ctrl = resolve_input_near_label(dlg, k)`,
-    `            if ctrl is None:`,
-    `                raise RuntimeError(f"Post-condition field {k!r} not found on {step['widgetId']}")`,
-    `            actual = _read_control_value(ctrl)`,
-    `            assert actual and actual == str(v), f"Mismatch on {step['widgetId']}.{k}: {actual!r} != {v!r}"`,
-    `        ok_btn = dlg.child_window(title_re="(?i)^(OK|Confirm)$", control_type="Button", found_index=0)`,
-    `        if not ok_btn.exists(timeout=1.5):`,
-    `            raise RuntimeError(f"OK button not found in Property modal for {step['widgetId']}")`,
-    `        ok_btn.click_input()`,
-    `        print(f"[OK] Step {step['step']}/{len(STEPS)}: {step['widgetId']} placed & configured via Property modal")`,
+    ...pyPlaceWidgetLoopLines({
+      indent: '    ',
+      stepsExpr: 'STEPS',
+      mapDimArgs: '',
+      setFn: 'set_and_verify_property',
+      verifyAssertions: true,
+      modalErrExpr: `f"Property modal failed to open for widget {st['widgetId']} ({st['toolboxItemName']})"`,
+      okLogExpr: `f"[OK] Step {st['step']}/{len(STEPS)}: {st['widgetId']} placed & configured via Property modal"`,
+    }),
     `    draw_pipes(toolbox, canvas_rect, PIPE_STEPS, win, canvas)`,
     `    win.type_keys("^s")`,
     `    if run_offline_sim:`,
@@ -2515,13 +2477,7 @@ export function generateDesktopUiaCalibrator(options: {
     `EXPECTED_TREE_NODES = json.loads(base64.b64decode("${expectedNodesB64}").decode("utf-8"))`,
     ``,
     `def calibrate():`,
-    `    try:`,
-    `        app = Application(backend="uia").connect(title_re=WINDOW_TITLE_RE, visible_only=True, found_index=0)`,
-    `    except Exception:`,
-    `        app = Application(backend="uia").connect(title_re=WINDOW_TITLE_RE, found_index=0)`,
-    `    win = app.window(title_re=WINDOW_TITLE_RE, visible_only=True, top_level_only=True, found_index=0)`,
-    `    if not win.exists(timeout=1.5):`,
-    `        win = app.window(title_re=WINDOW_TITLE_RE, found_index=0)`,
+    ...pyConnectHaiwellLines('WINDOW_TITLE_RE'),
     `    title = win.window_text()`,
     `    controls = []`,
     `    detected = {`,
@@ -2646,27 +2602,22 @@ export function generateDesktopUiaCalibrator(options: {
 export type OpenProjectBridgeSection = 'devices' | 'variables' | 'tasks' | 'events' | 'displays';
 export type ExistingProjectBridgeMode = 'BLANK' | 'MERGE' | 'REPLACE_DISPLAYS';
 
+const REGISTER_TYPE_LABELS: Record<string, string> = {
+  '0X': '0X(Digital output,Function code 01 05)',
+  '1X': '1X(Digital input,Function code 02)',
+  '3X': '3X(Analog input,Function code 04)',
+  '4X': '4X(Analog output,Function code 03 06)',
+  COIL: '0X(Digital output,Function code 01 05)',
+  DI: '1X(Digital input,Function code 02)',
+  IR: '3X(Analog input,Function code 04)',
+  HR: '4X(Analog output,Function code 03 06)',
+};
+
 function mapHaiwellRegisterTypeLabel(address?: string): { registerType: string; registerAddress: string } {
   const raw = (address ?? '').trim().toUpperCase();
-  const m = /^(0X|1X|3X|4X)(\d+(?:\.\d+)?)$/.exec(raw);
+  const m = /^(0X|1X|3X|4X)(\d+(?:\.\d+)?)$/.exec(raw) ?? /^(COIL|DI|IR|HR):(\d+(?:\.\d+)?)$/.exec(raw);
   if (m) {
-    const map: Record<string, string> = {
-      '0X': '0X(Digital output,Function code 01 05)',
-      '1X': '1X(Digital input,Function code 02)',
-      '3X': '3X(Analog input,Function code 04)',
-      '4X': '4X(Analog output,Function code 03 06)',
-    };
-    return { registerType: map[m[1]], registerAddress: m[2] };
-  }
-  const typed = /^(COIL|DI|IR|HR):(\d+(?:\.\d+)?)$/.exec(raw);
-  if (typed) {
-    const map: Record<string, string> = {
-      COIL: '0X(Digital output,Function code 01 05)',
-      DI: '1X(Digital input,Function code 02)',
-      IR: '3X(Analog input,Function code 04)',
-      HR: '4X(Analog output,Function code 03 06)',
-    };
-    return { registerType: map[typed[1]], registerAddress: typed[2] };
+    return { registerType: REGISTER_TYPE_LABELS[m[1]], registerAddress: m[2] };
   }
   return { registerType: raw || 'Internal', registerAddress: raw };
 }
@@ -2863,9 +2814,7 @@ export function compileFullOpenProjectBridge(
   const screenIds = new Set(project.screens.map((s) => s.id));
   const displayPlans = sectionSet.has('displays')
     ? project.screens.map((scr) => {
-        const plan = compileDesktopAutomationBridge(scr, project.tags, {
-          windowTitleRegex: winRegex,
-          uiaMap: options.uiaMap,
+        const plan = compileScreenBridgeSteps(scr, project.tags, {
           knownScreenIds: screenIds,
           targetHardware: project.targetHardware,
           catalogOverrides: options.catalogOverrides,
@@ -2918,26 +2867,14 @@ export function compileFullOpenProjectBridge(
     `            return json.load(fh)`,
     `    return {"windowTitleRegex": PLAN["windowTitleRegex"]}`,
     ``,
-    `def load_graphics_catalog_overrides(path: str = "haiwell_graphics_catalog_dump.json") -> dict:`,
-    `    if not os.path.exists(path):`,
-    `        return {}`,
-    `    with open(path, "r", encoding="utf-8") as fh:`,
-    `        data = json.load(fh)`,
-    `    return data.get("overrides", {}) if isinstance(data, dict) else {}`,
+    PY_LOAD_CATALOG_OVERRIDES,
     ``,
-    `def escape_send_keys(text: str) -> str:`,
-    `    return re.sub(r"([+^%~(){}])", r"{\\1}", str(text))`,
+    PY_ESCAPE_SEND_KEYS,
     ``,
     `def connect_haiwell(uia: dict):`,
     `    from pywinauto import Application`,
     `    regex = uia.get("windowTitleRegex") or PLAN["windowTitleRegex"]`,
-    `    try:`,
-    `        app = Application(backend="uia").connect(title_re=regex, visible_only=True, found_index=0)`,
-    `    except Exception:`,
-    `        app = Application(backend="uia").connect(title_re=regex, found_index=0)`,
-    `    win = app.window(title_re=regex, visible_only=True, top_level_only=True, found_index=0)`,
-    `    if not win.exists(timeout=1.5):`,
-    `        win = app.window(title_re=regex, found_index=0)`,
+    ...pyConnectHaiwellLines('regex'),
     `    win.set_focus()`,
     `    return app, win`,
     ``,
@@ -2996,15 +2933,6 @@ export function compileFullOpenProjectBridge(
     `            last = item`,
     `    return last`,
     ``,
-    `def _is_visible_ctrl(ctrl) -> bool:`,
-    `    try:`,
-    `        if hasattr(ctrl, "is_visible") and not ctrl.is_visible():`,
-    `            return False`,
-    `        r = ctrl.rectangle()`,
-    `        return r.width() > 0 and r.height() > 0`,
-    `    except Exception:`,
-    `        return False`,
-    ``,
     `def _click_context_menu_item(app, win, pattern: str = r"(?i)^(Add|New).*"):`,
     `    for scope in (app.window(control_type="Menu", found_index=0), win.child_window(control_type="Menu", found_index=0), app.top_window()):`,
     `        try:`,
@@ -3018,58 +2946,7 @@ export function compileFullOpenProjectBridge(
     `            continue`,
     `    return False`,
     ``,
-    `def resolve_input_near_label(dlg, label: str):`,
-    `    """Finds the visible WinForms Edit/ComboBox/CheckBox/Spinner closest to the right of a matching Text label."""`,
-    `    exact_pat = re.compile(rf"^\\s*{re.escape(label)}\\s*:?\\s*$", re.IGNORECASE)`,
-    `    sub_pat = re.compile(re.escape(label), re.IGNORECASE)`,
-    `    for cb in dlg.descendants(control_type="CheckBox"):`,
-    `        if _is_visible_ctrl(cb) and (exact_pat.match(cb.window_text() or "") or sub_pat.search(cb.window_text() or "")):`,
-    `            return cb`,
-    `    all_texts = [c for c in dlg.descendants(control_type="Text") if _is_visible_ctrl(c)]`,
-    `    labels = [c for c in all_texts if exact_pat.match(c.window_text() or "")]`,
-    `    if not labels:`,
-    `        labels = [c for c in all_texts if sub_pat.search(c.window_text() or "")]`,
-    `    if labels:`,
-    `        lr = labels[0].rectangle()`,
-    `        l_mid_y = (lr.top + lr.bottom) / 2.0`,
-    `        best, best_score = None, float("inf")`,
-    `        for ctype in ("Edit", "ComboBox", "CheckBox", "Spinner"):`,
-    `            for ctrl in dlg.descendants(control_type=ctype):`,
-    `                if not _is_visible_ctrl(ctrl):`,
-    `                    continue`,
-    `                cr = ctrl.rectangle()`,
-    `                c_mid_y = (cr.top + cr.bottom) / 2.0`,
-    `                dy = abs(c_mid_y - l_mid_y)`,
-    `                dx = cr.left - lr.right`,
-    `                if dy <= 24 and dx >= -8:`,
-    `                    score = dy * 10.0 + max(0.0, dx)`,
-    `                    if score < best_score:`,
-    `                        best_score = score`,
-    `                        best = ctrl`,
-    `        if best is not None:`,
-    `            return best`,
-    `        # Fallback: vertical label positioned directly ABOVE the input box (e.g. 'Picture name' in Property Setting)`,
-    `        v_best, v_score = None, float("inf")`,
-    `        for ctype in ("Edit", "ComboBox", "CheckBox", "Spinner"):`,
-    `            for ctrl in dlg.descendants(control_type=ctype):`,
-    `                if not _is_visible_ctrl(ctrl):`,
-    `                    continue`,
-    `                cr = ctrl.rectangle()`,
-    `                dy = cr.top - lr.bottom`,
-    `                x_overlap = min(cr.right, lr.right) - max(cr.left, lr.left)`,
-    `                dx = abs(cr.left - lr.left)`,
-    `                if -4 <= dy <= 42 and (x_overlap > 0 or dx <= 80):`,
-    `                    score = max(0.0, dy) * 10.0 + dx`,
-    `                    if score < v_score:`,
-    `                        v_score = score`,
-    `                        v_best = ctrl`,
-    `        if v_best is not None:`,
-    `            return v_best`,
-    `    for ctype in ("Edit", "ComboBox", "CheckBox"):`,
-    `        direct = dlg.child_window(title_re=f"(?i).*{re.escape(label)}.*", control_type=ctype, found_index=0)`,
-    `        if direct.exists(timeout=0.5) and _is_visible_ctrl(direct):`,
-    `            return direct`,
-    `    return None`,
+    PY_RESOLVE_INPUT_HELPERS,
     ``,
     `def set_dialog_field(dlg, label: str, value):`,
     `    ctrl = resolve_input_near_label(dlg, label)`,
@@ -3270,54 +3147,7 @@ export function compileFullOpenProjectBridge(
     `        time.sleep(0.2)`,
     `        print(f"[OK] Event {ev['eventName']} bound via Event selection modal")`,
     ``,
-    `def map_canvas_point(canvas_rect, screen_w: int, screen_h: int, x: int, y: int, canvas_ctrl=None):`,
-    `    inset_r, inset_b = 18, 18`,
-    `    if canvas_ctrl is not None:`,
-    `        try:`,
-    `            vsb = canvas_ctrl.child_window(control_type="ScrollBar", found_index=0)`,
-    `            if not vsb.exists(timeout=0.1):`,
-    `                inset_r, inset_b = 4, 4`,
-    `        except Exception:`,
-    `            pass`,
-    `    usable_w = max(1.0, float(canvas_rect.width() - inset_r))`,
-    `    usable_h = max(1.0, float(canvas_rect.height() - inset_b))`,
-    `    return (int(canvas_rect.left + 2 + x * (usable_w / float(screen_w))), int(canvas_rect.top + 2 + y * (usable_h / float(screen_h))))`,
-    ``,
-    `def _select_pipe_tool(toolbox, win=None):`,
-    `    cat_link = toolbox.child_window(title_re=r"(?i)^Trace[·.]Pipe$", control_type="Hyperlink", found_index=0)`,
-    `    if cat_link.exists(timeout=1.5):`,
-    `        cat_link.click_input()`,
-    `        time.sleep(0.15)`,
-    `    pipe_item = toolbox.child_window(title_re=r"(?i)^Pipe 1$", control_type="ListItem", found_index=0)`,
-    `    if not pipe_item.exists(timeout=0.8) and win is not None:`,
-    `        pipe_item = win.child_window(auto_id="tbrSymbolControl", found_index=0).child_window(title_re=r"(?i)^Pipe 1$", control_type="Button", found_index=0)`,
-    `    if not pipe_item.exists(timeout=0.8):`,
-    `        raise RuntimeError("Could not locate 'Pipe 1' in Trace·Pipe Graphics library category.")`,
-    `    pipe_item.click_input()`,
-    `    time.sleep(0.1)`,
-    ``,
-    `def draw_pipes(toolbox, canvas_rect, screen_w: int, screen_h: int, pipe_steps, win=None, canvas_ctrl=None):`,
-    `    from pywinauto import mouse`,
-    `    if not pipe_steps:`,
-    `        return`,
-    `    for pipe in pipe_steps:`,
-    `        pts = pipe.get("waypoints", [])`,
-    `        for idx in range(len(pts) - 1):`,
-    `            _select_pipe_tool(toolbox, win)`,
-    `            p1 = map_canvas_point(canvas_rect, screen_w, screen_h, pts[idx]["x"], pts[idx]["y"], canvas_ctrl)`,
-    `            p2 = map_canvas_point(canvas_rect, screen_w, screen_h, pts[idx + 1]["x"], pts[idx + 1]["y"], canvas_ctrl)`,
-    `            x1, y1 = p1`,
-    `            x2, y2 = p2`,
-    `            if abs(y2 - y1) < 8:`,
-    `                y1 -= 4`,
-    `                y2 += 4`,
-    `            if abs(x2 - x1) < 8:`,
-    `                x1 -= 4`,
-    `                x2 += 4`,
-    `            mouse.press(coords=(x1, y1))`,
-    `            time.sleep(0.04)`,
-    `            mouse.release(coords=(x2, y2))`,
-    `            time.sleep(0.08)`,
+    pyCanvasAndPipeHelpers(true),
     ``,
     `def delete_existing_displays(app, win, names, dry_run: bool):`,
     `    if not dry_run:`,
@@ -3356,17 +3186,7 @@ export function compileFullOpenProjectBridge(
     `                print(f"  - Pipe {p['pipeId']} ({p['fluid']}): {len(p['waypoints'])} waypoints")`,
     `            continue`,
     `        from pywinauto import mouse`,
-    `        unresolved = []`,
-    `        for st in scr["widgetSteps"]:`,
-    `            if not st.get("toolboxNameVerified"):`,
-    `                ov = catalog_overrides.get(st["widgetId"]) or catalog_overrides.get(st["toolboxItemName"])`,
-    `                if ov:`,
-    `                    st["toolboxItemName"] = ov`,
-    `                    st["toolboxNameVerified"] = True`,
-    `                else:`,
-    `                    unresolved.append(f"{st['widgetId']} ({st['toolboxItemName']})")`,
-    `        if unresolved:`,
-    `            raise RuntimeError("Unverified Graphics Library items: " + ", ".join(unresolved) + ". Supply catalogOverrides or haiwell_graphics_catalog_dump.json overrides.")`,
+    ...pyVerifyToolboxLines('        ', 'scr["widgetSteps"]'),
     `        disp_node = navigate_tree(win, scr["treeNode"], expand_last=True)`,
     `        scr_item = _find_tree_item(win, scr["screenName"], allow_substring=False)`,
     `        if scr_item is not None:`,
@@ -3397,42 +3217,15 @@ export function compileFullOpenProjectBridge(
     `        cv_id = uia.get("canvasAutoId", "") or "vectorControl1"`,
     `        canvas = win.child_window(auto_id=cv_id, found_index=0)`,
     `        canvas_rect = canvas.rectangle()`,
-    `        active_cat = None`,
-    `        for st in scr["widgetSteps"]:`,
-    `            cat = st.get("graphicsLibraryCategory")`,
-    `            if cat and cat != active_cat:`,
-    `                cat_link = toolbox.child_window(title_re=f"(?i)^{re.escape(cat)}$", control_type="Hyperlink", found_index=0)`,
-    `                if cat_link.exists(timeout=1.5):`,
-    `                    cat_link.click_input()`,
-    `                    time.sleep(0.2)`,
-    `                    active_cat = cat`,
-    `            item = toolbox.child_window(title_re=f"(?i)^{re.escape(st['toolboxItemName'])}$", control_type="ListItem", found_index=0)`,
-    `            if not item.exists(timeout=1.0):`,
-    `                item = win.child_window(auto_id="tbrSymbolControl", found_index=0).child_window(title_re=f"(?i)^{re.escape(st['toolboxItemName'])}$", control_type="Button", found_index=0)`,
-    `            if not item.exists(timeout=1.0):`,
-    `                raise RuntimeError(f"Could not locate Graphics library item {st['toolboxItemName']!r} in category {cat!r}")`,
-    `            item.click_input()`,
-    `            time.sleep(0.1)`,
-    `            b = st["canvasBounds"]`,
-    `            p1 = map_canvas_point(canvas_rect, scr["width"], scr["height"], b["x"], b["y"], canvas)`,
-    `            p2 = map_canvas_point(canvas_rect, scr["width"], scr["height"], b["x"] + b["width"], b["y"] + b["height"], canvas)`,
-    `            mouse.press(coords=p1)`,
-    `            time.sleep(0.05)`,
-    `            mouse.release(coords=p2)`,
-    `            time.sleep(0.12)`,
-    `            mid = ((p1[0] + p2[0]) // 2, (p1[1] + p2[1]) // 2)`,
-    `            mouse.double_click(coords=mid)`,
-    `            time.sleep(0.2)`,
-    `            dlg = app.window(title_re="(?i).*(Property|Setting|Attribute).*", found_index=0)`,
-    `            if not dlg.exists(timeout=2.5):`,
-    `                raise RuntimeError(f"Property modal failed to open for widget {st['widgetId']} on {scr['screenName']}")`,
-    `            for k, v in st["modalFieldWrites"].items():`,
-    `                set_dialog_field(dlg, k, v)`,
-    `            ok_btn = dlg.child_window(title_re="(?i)^(OK|Confirm)$", control_type="Button", found_index=0)`,
-    `            if not ok_btn.exists(timeout=1.5):`,
-    `                raise RuntimeError(f"OK button not found in Property modal for {st['widgetId']}")`,
-    `            ok_btn.click_input()`,
-    `            print(f"[OK] Placed {st['widgetId']} on {scr['screenName']}")`,
+    ...pyPlaceWidgetLoopLines({
+      indent: '        ',
+      stepsExpr: 'scr["widgetSteps"]',
+      mapDimArgs: 'scr["width"], scr["height"], ',
+      setFn: 'set_dialog_field',
+      verifyAssertions: false,
+      modalErrExpr: `f"Property modal failed to open for widget {st['widgetId']} on {scr['screenName']}"`,
+      okLogExpr: `f"[OK] Placed {st['widgetId']} on {scr['screenName']}"`,
+    }),
     `        draw_pipes(toolbox, canvas_rect, scr["width"], scr["height"], scr.get("pipeSteps", []), win, canvas)`,
     ``,
     `def main():`,

@@ -32,7 +32,7 @@ import {
   writeModbusSingleRegister,
 } from "../liveModbusClient";
 import { compileProjectToHwExport } from "../hwExportCompiler";
-import { buildProjectExportBundle, runProjectSafetyAudit } from "../projectAuditAndExport";
+import { runProjectSafetyAudit } from "../projectAuditAndExport";
 import { DEFAULT_PROJECT_ID, defineTool, getOwnTag, type HaiwellToolDefinition } from "./shared";
 import type { FatScenarioSpec, HwdevInspectSnapshot } from "../types";
 

@@ -13,6 +13,7 @@ import { parseHaiwellRegister } from './haiwellRegisters';
 import { getWordSpanForType } from './plcAddressing';
 import { validateStructuredText } from './iec61131';
 import { generateAutoLayoutScreen } from './hmiGenerator';
+import { stripPrototypeKeysDeep } from './tools/shared';
 import type { AuditLogEntry, HaiwellProject, TagDefinition } from './types';
 
 function makeSeedProject(): HaiwellProject {
@@ -541,23 +542,6 @@ export interface ProjectSnapshot {
   payloadJson: string;
 }
 
-const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-function sanitizeJsonProtoKeys<T>(val: T): T {
-  if (Array.isArray(val)) {
-    return val.map(sanitizeJsonProtoKeys) as unknown as T;
-  }
-  if (val && typeof val === 'object') {
-    const clean: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      if (FORBIDDEN_PROTO_KEYS.has(k)) continue;
-      clean[k] = sanitizeJsonProtoKeys(v);
-    }
-    return clean as T;
-  }
-  return val;
-}
-
 function sleepSync(ms: number): void {
   if (ms <= 0) return;
   try {
@@ -567,123 +551,155 @@ function sleepSync(ms: number): void {
   }
 }
 
-function normalizeLoadedProject(rawProj: Partial<HaiwellProject>): HaiwellProject {
-  const p = sanitizeJsonProtoKeys(rawProj) as HaiwellProject;
-  const id = p.id || 'prj_restored';
-  const rawMqtt = (p.mqtt && typeof p.mqtt === 'object' ? p.mqtt : {}) as Partial<HaiwellProject['mqtt']>;
-  const rawOpcua = (p.opcua && typeof p.opcua === 'object' ? p.opcua : {}) as Partial<HaiwellProject['opcua']>;
-  const rawSec = (p.security && typeof p.security === 'object' ? p.security : {}) as Partial<HaiwellProject['security']>;
-  const rawCloudMon = (p.cloudMonitor && typeof p.cloudMonitor === 'object' ? p.cloudMonitor : {}) as Partial<
-    NonNullable<HaiwellProject['cloudMonitor']>
-  >;
-  const rawOpRec = (p.operationRecordPolicy && typeof p.operationRecordPolicy === 'object'
-    ? p.operationRecordPolicy
-    : {}) as Partial<NonNullable<HaiwellProject['operationRecordPolicy']>>;
-  const rawRfid = (p.rfid && typeof p.rfid === 'object' ? p.rfid : {}) as Partial<NonNullable<HaiwellProject['rfid']>>;
+const arr = <T>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);
+const obj = <T extends object>(v: T | undefined): Partial<T> => (v && typeof v === 'object' ? v : {});
 
+function createEmptyProjectDefaults(id: string): HaiwellProject {
+  const now = new Date().toISOString();
   return {
-    ...p,
     id,
-    name: p.name ?? id,
-    version: p.version ?? '1.0.0',
-    revision: typeof p.revision === 'number' ? p.revision : 1,
-    targetHardware: p.targetHardware ?? 'PC_SCADA',
-    resolution: p.resolution ?? { width: 1280, height: 800 },
-    defaultLanguage: p.defaultLanguage ?? 'en-US',
-    cloudEnabled: p.cloudEnabled ?? true,
-    networkProjectEnabled: p.networkProjectEnabled ?? true,
-    networkProjectPort: p.networkProjectPort ?? 8888,
-    hwdevFileName: p.hwdevFileName ?? `${id}.hwdev`,
-    devices: Array.isArray(p.devices) ? p.devices : [],
-    tags: p.tags && typeof p.tags === 'object' ? p.tags : {},
-    screens: Array.isArray(p.screens) ? p.screens : [],
-    faceplates: Array.isArray(p.faceplates) ? p.faceplates : [],
-    pous: Array.isArray(p.pous) ? p.pous : [],
-    scripts: Array.isArray(p.scripts) ? p.scripts : [],
-    eventTriggers: Array.isArray(p.eventTriggers) ? p.eventTriggers : [],
-    alarms: Array.isArray(p.alarms) ? p.alarms : [],
-    alarmHistory: Array.isArray(p.alarmHistory) ? p.alarmHistory : [],
+    name: id,
+    version: '1.0.0',
+    revision: 1,
+    targetHardware: 'PC_SCADA',
+    resolution: { width: 1280, height: 800 },
+    defaultLanguage: 'en-US',
+    cloudEnabled: true,
+    networkProjectEnabled: true,
+    networkProjectPort: 8888,
+    hwdevFileName: `${id}.hwdev`,
+    createdAt: now,
+    updatedAt: now,
+    devices: [],
+    transparentTunnel: null,
+    tags: {},
+    pous: [],
+    screens: [],
+    faceplates: [],
+    scripts: [],
+    eventTriggers: [],
+    webhooks: [],
+    alarms: [],
+    alarmHistory: [],
     mqtt: {
-      mode: rawMqtt.mode ?? 'EXTERNAL_BROKER',
-      brokerUri: rawMqtt.brokerUri ?? 'mqtts://localhost:8883',
-      clientId: rawMqtt.clientId ?? `${id}_mqtt`,
-      keepAliveSec: rawMqtt.keepAliveSec ?? 60,
-      cleanSession: rawMqtt.cleanSession ?? true,
-      tlsEnabled: rawMqtt.tlsEnabled ?? true,
-      sslBits: rawMqtt.sslBits ?? 128,
-      lwtTopic: rawMqtt.lwtTopic,
-      lwtPayload: rawMqtt.lwtPayload,
-      proxyEnabled: rawMqtt.proxyEnabled ?? false,
-      bindings: Array.isArray(rawMqtt.bindings) ? rawMqtt.bindings : [],
+      mode: 'EXTERNAL_BROKER',
+      brokerUri: 'mqtts://localhost:8883',
+      clientId: `${id}_mqtt`,
+      keepAliveSec: 60,
+      cleanSession: true,
+      tlsEnabled: true,
+      sslBits: 128,
+      proxyEnabled: false,
+      bindings: [],
     },
     opcua: {
-      role: rawOpcua.role ?? 'SERVER',
-      endpointUrl: rawOpcua.endpointUrl ?? 'opc.tcp://localhost:4840/haiwell',
-      namespaceUri: rawOpcua.namespaceUri ?? `urn:haiwell:scada:${id}`,
-      namespaceIndex: rawOpcua.namespaceIndex ?? 2,
-      securityPolicy: rawOpcua.securityPolicy ?? 'Basic256Sha256',
-      securityMode: rawOpcua.securityMode ?? 'SignAndEncrypt',
-      authMode: rawOpcua.authMode ?? 'Username',
-      publishingIntervalMs: rawOpcua.publishingIntervalMs ?? 500,
-      nodes: Array.isArray(rawOpcua.nodes) ? rawOpcua.nodes : [],
+      role: 'SERVER',
+      endpointUrl: 'opc.tcp://localhost:4840/haiwell',
+      namespaceUri: `urn:haiwell:scada:${id}`,
+      namespaceIndex: 2,
+      securityPolicy: 'Basic256Sha256',
+      securityMode: 'SignAndEncrypt',
+      authMode: 'Username',
+      publishingIntervalMs: 500,
+      nodes: [],
     },
-    recipes: Array.isArray(p.recipes) ? p.recipes : [],
-    trends: Array.isArray(p.trends) ? p.trends : [],
-    dataLinks: Array.isArray(p.dataLinks) ? p.dataLinks : [],
-    webhooks: Array.isArray(p.webhooks) ? p.webhooks : [],
-    schedules: Array.isArray(p.schedules) ? p.schedules : [],
-    reports: Array.isArray(p.reports) ? p.reports : [],
-    cameras: Array.isArray(p.cameras) ? p.cameras : [],
-    translations: p.translations && typeof p.translations === 'object' ? p.translations : {},
-    transparentTunnel: p.transparentTunnel ?? null,
-    security: {
-      abKeyEnabled: rawSec.abKeyEnabled ?? true,
-      sslBits: rawSec.sslBits ?? 128,
-      requireInterlockForOutputs: rawSec.requireInterlockForOutputs ?? true,
-      auditTrailEnabled: rawSec.auditTrailEnabled ?? true,
-      userGroups: Array.isArray(rawSec.userGroups) ? rawSec.userGroups : [],
-    },
-    auditLog: Array.isArray(p.auditLog) ? p.auditLog : [],
-    dataGroups: Array.isArray(p.dataGroups) ? p.dataGroups : [],
-    dataReportingServers: Array.isArray(p.dataReportingServers) ? p.dataReportingServers : [],
+    recipes: [],
+    trends: [],
+    dataGroups: [],
+    dataLinks: [],
+    dataReportingServers: [],
     cloudMonitor: {
-      enabled: rawCloudMon.enabled ?? false,
-      platform: rawCloudMon.platform ?? 'HAIWELL_CLOUD',
-      machineCode: rawCloudMon.machineCode ?? '',
-      networkProjectPort: rawCloudMon.networkProjectPort ?? 8888,
-      webScadaEnabled: rawCloudMon.webScadaEnabled ?? true,
-      mobileAppEnabled: rawCloudMon.mobileAppEnabled ?? true,
-      remoteAlarmPushEnabled: rawCloudMon.remoteAlarmPushEnabled ?? true,
-      monitoredTags: Array.isArray(rawCloudMon.monitoredTags) ? rawCloudMon.monitoredTags : [],
+      enabled: false,
+      platform: 'HAIWELL_CLOUD',
+      machineCode: '',
+      networkProjectPort: 8888,
+      webScadaEnabled: true,
+      mobileAppEnabled: true,
+      remoteAlarmPushEnabled: true,
+      monitoredTags: [],
     },
+    schedules: [],
+    reports: [],
     operationRecordPolicy: {
-      enabled: rawOpRec.enabled ?? true,
-      recordLogins: rawOpRec.recordLogins ?? true,
-      recordVariableWrites: rawOpRec.recordVariableWrites ?? true,
-      recordScreenChanges: rawOpRec.recordScreenChanges ?? true,
-      recordRecipeTransfers: rawOpRec.recordRecipeTransfers ?? true,
-      recordAlarmAcks: rawOpRec.recordAlarmAcks ?? true,
-      retentionDays: rawOpRec.retentionDays ?? 180,
-      maxRecords: rawOpRec.maxRecords ?? 100000,
-      storageTarget: rawOpRec.storageTarget ?? 'LOCAL_SQLITE',
+      enabled: true,
+      recordLogins: true,
+      recordVariableWrites: true,
+      recordScreenChanges: true,
+      recordRecipeTransfers: true,
+      recordAlarmAcks: true,
+      retentionDays: 180,
+      maxRecords: 100000,
+      storageTarget: 'LOCAL_SQLITE',
     },
-    fonts: Array.isArray(p.fonts) ? p.fonts : [],
+    fonts: [],
     rfid: {
-      enabled: rawRfid.enabled ?? false,
-      transport: rawRfid.transport ?? 'USB_HID',
-      portOrHost: rawRfid.portOrHost ?? 'USB0',
-      baudRate: rawRfid.baudRate,
-      autoLoginEnabled: rawRfid.autoLoginEnabled ?? false,
-      autoLogoutOnRemoveSec: rawRfid.autoLogoutOnRemoveSec ?? 30,
-      uidTargetTag: rawRfid.uidTargetTag,
-      cardPresentTag: rawRfid.cardPresentTag,
-      cards: Array.isArray(rawRfid.cards) ? rawRfid.cards : [],
+      enabled: false,
+      transport: 'USB_HID',
+      portOrHost: 'USB0',
+      autoLoginEnabled: false,
+      autoLogoutOnRemoveSec: 30,
+      cards: [],
     },
-    shapeLibrary: Array.isArray(p.shapeLibrary) ? p.shapeLibrary : [],
-    peripherals: Array.isArray(p.peripherals) ? p.peripherals : [],
-    audioClips: Array.isArray(p.audioClips) ? p.audioClips : [],
-    createdAt: p.createdAt ?? new Date().toISOString(),
-    updatedAt: p.updatedAt ?? new Date().toISOString(),
+    shapeLibrary: [],
+    peripherals: [],
+    cameras: [],
+    audioClips: [],
+    translations: {},
+    security: {
+      abKeyEnabled: true,
+      sslBits: 128,
+      requireInterlockForOutputs: true,
+      auditTrailEnabled: true,
+      userGroups: [],
+    },
+    auditLog: [],
+  };
+}
+
+function normalizeLoadedProject(rawProj: Partial<HaiwellProject>): HaiwellProject {
+  const p = stripPrototypeKeysDeep(rawProj) as Partial<HaiwellProject>;
+  const d = createEmptyProjectDefaults(p.id || 'prj_restored');
+  return {
+    ...d,
+    ...p,
+    id: d.id,
+    revision: typeof p.revision === 'number' ? p.revision : d.revision,
+    hwdevFileName: p.hwdevFileName ?? d.hwdevFileName,
+    devices: arr(p.devices),
+    tags: obj(p.tags) as HaiwellProject['tags'],
+    screens: arr(p.screens),
+    faceplates: arr(p.faceplates),
+    pous: arr(p.pous),
+    scripts: arr(p.scripts),
+    eventTriggers: arr(p.eventTriggers),
+    alarms: arr(p.alarms),
+    alarmHistory: arr(p.alarmHistory),
+    mqtt: { ...d.mqtt, ...obj(p.mqtt), bindings: arr(obj(p.mqtt).bindings) },
+    opcua: { ...d.opcua, ...obj(p.opcua), nodes: arr(obj(p.opcua).nodes) },
+    recipes: arr(p.recipes),
+    trends: arr(p.trends),
+    dataLinks: arr(p.dataLinks),
+    webhooks: arr(p.webhooks),
+    schedules: arr(p.schedules),
+    reports: arr(p.reports),
+    cameras: arr(p.cameras),
+    translations: obj(p.translations) as HaiwellProject['translations'],
+    transparentTunnel: p.transparentTunnel ?? null,
+    security: { ...d.security, ...obj(p.security), userGroups: arr(obj(p.security).userGroups) },
+    auditLog: arr(p.auditLog),
+    dataGroups: arr(p.dataGroups),
+    dataReportingServers: arr(p.dataReportingServers),
+    cloudMonitor: {
+      ...d.cloudMonitor,
+      ...obj(p.cloudMonitor),
+      monitoredTags: arr(obj(p.cloudMonitor).monitoredTags),
+    },
+    operationRecordPolicy: { ...d.operationRecordPolicy, ...obj(p.operationRecordPolicy) },
+    fonts: arr(p.fonts),
+    rfid: { ...d.rfid, ...obj(p.rfid), cards: arr(obj(p.rfid).cards) },
+    shapeLibrary: arr(p.shapeLibrary),
+    peripherals: arr(p.peripherals),
+    audioClips: arr(p.audioClips),
   };
 }
 
@@ -698,7 +714,7 @@ export class HaiwellProjectStore {
     this.persistPath = cleanDir ? path.resolve(cleanDir, 'workspace.json') : null;
     if (this.persistPath && fs.existsSync(this.persistPath)) {
       try {
-        const raw = sanitizeJsonProtoKeys(
+        const raw = stripPrototypeKeysDeep(
           JSON.parse(fs.readFileSync(this.persistPath, 'utf8'))
         ) as {
           initialized?: boolean;

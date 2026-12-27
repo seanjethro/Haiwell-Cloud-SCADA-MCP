@@ -54,12 +54,11 @@
     "mcp:stdio": "tsx src/mcp/cli.ts",
     "showcase:generate": "tsx scripts/generateShowcaseSvgs.ts",
     "test": "tsx --test src/mcp/*.test.ts",
-    "clean": "node -e \"const fs=require('fs');['dist','server.js'].forEach(p=>fs.rmSync(p,{recursive:true,force:true}))\"",
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@types/pdfkit": "^0.17.7",
     "acorn": "^8.19.0",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
@@ -70,6 +69,7 @@
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
+    "@types/pdfkit": "^0.17.7",
     "esbuild": "^0.28.0",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"

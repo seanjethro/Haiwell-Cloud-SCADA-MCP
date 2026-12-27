@@ -12,6 +12,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { slugifyId } from './tools/shared';
 import type {
   AlarmDefinition,
   DeviceConfig,
@@ -26,16 +27,6 @@ import type {
   SemanticDiffItem,
   TagDefinition,
 } from './types';
-
-function slugifyId(raw: string, fallback: string): string {
-  const clean = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 48);
-  return clean.length > 0 ? clean : fallback;
-}
 
 /**
  * Hydrates a HaiwellProject in the MCP workspace from a decrypted HwdevInspectSnapshot.
@@ -301,20 +292,47 @@ export function computeSemanticHwdevDiff(
 ): HwdevSemanticDiffResult {
   const items: SemanticDiffItem[] = [];
 
+  const diffByName = <TExisting, TDesired>(
+    entityType: SemanticDiffItem['entityType'],
+    existingList: TExisting[],
+    desiredList: TDesired[],
+    getExistingName: (e: TExisting) => string,
+    getDesiredName: (d: TDesired) => string,
+    onAdded: (d: TDesired) => Omit<SemanticDiffItem, 'entityType' | 'change'>,
+    onCompare: ((existing: TExisting, desired: TDesired) => Omit<SemanticDiffItem, 'entityType' | 'change'> | null) | null,
+    onRemoved: (e: TExisting) => Omit<SemanticDiffItem, 'entityType' | 'change'>
+  ) => {
+    const targetMap = new Map(existingList.map((e) => [getExistingName(e).toLowerCase(), e]));
+    const desiredMap = new Map(desiredList.map((d) => [getDesiredName(d).toLowerCase(), d]));
+    for (const [k, d] of desiredMap) {
+      const existing = targetMap.get(k);
+      if (!existing) {
+        items.push({ entityType, change: 'ADDED', ...onAdded(d) });
+      } else if (onCompare) {
+        const mod = onCompare(existing, d);
+        if (mod) items.push({ entityType, change: 'MODIFIED', ...mod });
+      }
+    }
+    for (const [k, e] of targetMap) {
+      if (!desiredMap.has(k)) {
+        items.push({ entityType, change: 'REMOVED', ...onRemoved(e) });
+      }
+    }
+  };
+
   // 1. Devices
-  const targetDevs = new Map(hwdevSnapshot.devices.map((d) => [d.name.toLowerCase(), d]));
-  const desiredDevs = new Map(project.devices.map((d) => [d.name.toLowerCase(), d]));
-  for (const [k, d] of desiredDevs) {
-    const existing = targetDevs.get(k);
-    if (!existing) {
-      items.push({
-        entityType: 'device',
-        key: d.name,
-        change: 'ADDED',
-        details: `Add ${d.protocol} (${d.transport} ${d.host ?? d.serialPort ?? ''}:${d.port ?? ''}, station ${d.stationId})`,
-        risk: 'MEDIUM',
-      });
-    } else {
+  diffByName(
+    'device',
+    hwdevSnapshot.devices,
+    project.devices,
+    (d) => d.name,
+    (d) => d.name,
+    (d) => ({
+      key: d.name,
+      details: `Add ${d.protocol} (${d.transport} ${d.host ?? d.serialPort ?? ''}:${d.port ?? ''}, station ${d.stationId})`,
+      risk: 'MEDIUM',
+    }),
+    (existing, d) => {
       const diffs: string[] = [];
       if (existing.transport !== d.transport) diffs.push(`transport ${existing.transport} -> ${d.transport}`);
       if (d.transport === 'RTU') {
@@ -343,210 +361,141 @@ export function computeSemanticHwdevDiff(
       if (d.highSpeedMs !== undefined && existing.highSpeedMs !== undefined && existing.highSpeedMs !== d.highSpeedMs) {
         diffs.push(`highSpeedMs ${existing.highSpeedMs} -> ${d.highSpeedMs}`);
       }
-      if (diffs.length > 0) {
-        items.push({
-          entityType: 'device',
-          key: d.name,
-          change: 'MODIFIED',
-          details: diffs.join('; '),
-          risk: 'HIGH',
-        });
-      }
-    }
-  }
-  for (const [k, d] of targetDevs) {
-    if (!desiredDevs.has(k)) {
-      items.push({
-        entityType: 'device',
-        key: d.name,
-        change: 'REMOVED',
-        details: `Device "${d.name}" exists in .hwdev but not in workspace project`,
-        risk: 'HIGH',
-      });
-    }
-  }
+      return diffs.length > 0 ? { key: d.name, details: diffs.join('; '), risk: 'HIGH' } : null;
+    },
+    (d) => ({
+      key: d.name,
+      details: `Device "${d.name}" exists in .hwdev but not in workspace project`,
+      risk: 'HIGH',
+    })
+  );
 
   // 2. Variables / Tags
-  const targetVars = new Map(
-    hwdevSnapshot.variables
-      .filter((v) => !v.name.startsWith('$'))
-      .map((v) => [v.name.toLowerCase(), v])
-  );
-  const desiredTags = new Map(Object.values(project.tags).map((t) => [t.name.toLowerCase(), t]));
-  for (const [k, t] of desiredTags) {
-    const existing = targetVars.get(k);
-    if (!existing) {
-      items.push({
-        entityType: 'variable',
-        key: t.name,
-        change: 'ADDED',
-        details: `Add ${t.scope} ${t.dataType} (${t.address ?? 'internal'}, ${t.access})`,
-        risk: t.safetyClass === 'SIL2' || t.safetyClass === 'SIL3' ? 'HIGH' : 'LOW',
-      });
-    } else {
+  diffByName(
+    'variable',
+    hwdevSnapshot.variables.filter((v) => !v.name.startsWith('$')),
+    Object.values(project.tags),
+    (v) => v.name,
+    (t) => t.name,
+    (t) => ({
+      key: t.name,
+      details: `Add ${t.scope} ${t.dataType} (${t.address ?? 'internal'}, ${t.access})`,
+      risk: t.safetyClass === 'SIL2' || t.safetyClass === 'SIL3' ? 'HIGH' : 'LOW',
+    }),
+    (existing, t) => {
       const diffs: string[] = [];
       if (existing.dataType !== t.dataType) diffs.push(`type ${existing.dataType} -> ${t.dataType}`);
       if ((existing.address ?? '').toUpperCase() !== (t.address ?? '').toUpperCase()) {
         diffs.push(`address ${existing.address ?? 'none'} -> ${t.address ?? 'none'}`);
       }
       if (existing.access !== t.access) diffs.push(`access ${existing.access} -> ${t.access}`);
-      if (diffs.length > 0) {
-        items.push({
-          entityType: 'variable',
-          key: t.name,
-          change: 'MODIFIED',
-          details: diffs.join('; '),
-          risk: t.scope === 'PLC' ? 'HIGH' : 'MEDIUM',
-        });
-      }
-    }
-  }
-  for (const [k, v] of targetVars) {
-    if (!desiredTags.has(k)) {
-      items.push({
-        entityType: 'variable',
-        key: v.fullName || v.name,
-        change: 'REMOVED',
-        details: `Variable "${v.fullName || v.name}" exists in .hwdev but not in workspace`,
-        risk: v.scope === 'PLC' ? 'HIGH' : 'MEDIUM',
-      });
-    }
-  }
+      return diffs.length > 0
+        ? { key: t.name, details: diffs.join('; '), risk: t.scope === 'PLC' ? 'HIGH' : 'MEDIUM' }
+        : null;
+    },
+    (v) => ({
+      key: v.fullName || v.name,
+      details: `Variable "${v.fullName || v.name}" exists in .hwdev but not in workspace`,
+      risk: v.scope === 'PLC' ? 'HIGH' : 'MEDIUM',
+    })
+  );
 
   // 3. Screens / Windows
-  const targetWins = new Map(hwdevSnapshot.windows.map((w) => [w.name.toLowerCase(), w]));
-  const desiredWins = new Map(project.screens.map((s) => [s.name.toLowerCase(), s]));
-  for (const [k, s] of desiredWins) {
-    const existing = targetWins.get(k);
-    if (!existing) {
-      items.push({
-        entityType: 'screen',
-        key: s.name,
-        change: 'ADDED',
-        details: `Add screen ${s.width}x${s.height} (${s.widgets.length} widgets)`,
-        risk: 'LOW',
-      });
-    } else if (
-      s.widgets.length > 0 &&
-      existing.widgetCount !== undefined &&
-      existing.widgetCount !== s.widgets.length
-    ) {
-      items.push({
-        entityType: 'screen',
-        key: s.name,
-        change: 'MODIFIED',
-        details: `Widget count ${existing.widgetCount} -> ${s.widgets.length}`,
-        risk: 'LOW',
-      });
-    }
-  }
-  for (const [k, w] of targetWins) {
-    if (!desiredWins.has(k)) {
-      items.push({
-        entityType: 'screen',
-        key: w.name,
-        change: 'REMOVED',
-        details: `Window #${w.windowId} ("${w.name}") exists in .hwdev but not in workspace`,
-        risk: w.windowId === 1 ? 'HIGH' : 'MEDIUM',
-      });
-    }
-  }
+  diffByName(
+    'screen',
+    hwdevSnapshot.windows,
+    project.screens,
+    (w) => w.name,
+    (s) => s.name,
+    (s) => ({
+      key: s.name,
+      details: `Add screen ${s.width}x${s.height} (${s.widgets.length} widgets)`,
+      risk: 'LOW',
+    }),
+    (existing, s) =>
+      s.widgets.length > 0 && existing.widgetCount !== undefined && existing.widgetCount !== s.widgets.length
+        ? { key: s.name, details: `Widget count ${existing.widgetCount} -> ${s.widgets.length}`, risk: 'LOW' }
+        : null,
+    (w) => ({
+      key: w.name,
+      details: `Window #${w.windowId} ("${w.name}") exists in .hwdev but not in workspace`,
+      risk: w.windowId === 1 ? 'HIGH' : 'MEDIUM',
+    })
+  );
 
   // 4. Tasks / Scripts
-  const targetTasks = new Map(hwdevSnapshot.tasks.map((t) => [t.name.toLowerCase(), t]));
-  const desiredScripts = new Map(project.scripts.map((s) => [s.name.toLowerCase(), s]));
-  for (const [k, s] of desiredScripts) {
-    const existing = targetTasks.get(k);
-    if (!existing) {
-      items.push({
-        entityType: 'task',
-        key: s.name,
-        change: 'ADDED',
-        details: `Add ${s.trigger} script task (${s.code.length} chars)`,
-        risk: 'MEDIUM',
-      });
-    } else if ((existing.script ?? '').trim() !== (s.code ?? '').trim()) {
-      items.push({
-        entityType: 'task',
-        key: s.name,
-        change: 'MODIFIED',
-        details: `Script body changed (${(existing.script ?? '').length} -> ${(s.code ?? '').length} chars)`,
-        risk: 'MEDIUM',
-      });
-    }
-  }
-  for (const [k, t] of targetTasks) {
-    if (!desiredScripts.has(k)) {
-      items.push({
-        entityType: 'task',
-        key: t.name,
-        change: 'REMOVED',
-        details: `Task "${t.name}" exists in .hwdev but not in workspace`,
-        risk: 'MEDIUM',
-      });
-    }
-  }
+  diffByName(
+    'task',
+    hwdevSnapshot.tasks,
+    project.scripts,
+    (t) => t.name,
+    (s) => s.name,
+    (s) => ({
+      key: s.name,
+      details: `Add ${s.trigger} script task (${s.code.length} chars)`,
+      risk: 'MEDIUM',
+    }),
+    (existing, s) =>
+      (existing.script ?? '').trim() !== (s.code ?? '').trim()
+        ? {
+            key: s.name,
+            details: `Script body changed (${(existing.script ?? '').length} -> ${(s.code ?? '').length} chars)`,
+            risk: 'MEDIUM',
+          }
+        : null,
+    (t) => ({
+      key: t.name,
+      details: `Task "${t.name}" exists in .hwdev but not in workspace`,
+      risk: 'MEDIUM',
+    })
+  );
 
   // 5. Event Triggers
-  const targetEvts = new Map(hwdevSnapshot.events.map((e) => [e.name.toLowerCase(), e]));
-  const desiredEvts = new Map(project.eventTriggers.map((e) => [e.name.toLowerCase(), e]));
-  for (const [k, e] of desiredEvts) {
-    if (!targetEvts.has(k)) {
-      items.push({
-        entityType: 'event',
-        key: e.name,
-        change: 'ADDED',
-        details: `Add trigger ${e.sourceTag} (${e.condition}) -> ${e.actionType}:${e.targetId}`,
-        risk: 'MEDIUM',
-      });
-    }
-  }
-  for (const [k, e] of targetEvts) {
-    if (!desiredEvts.has(k)) {
-      items.push({
-        entityType: 'event',
-        key: e.name,
-        change: 'REMOVED',
-        details: `Event "${e.name}" exists in .hwdev but not in workspace`,
-        risk: 'MEDIUM',
-      });
-    }
-  }
+  diffByName(
+    'event',
+    hwdevSnapshot.events,
+    project.eventTriggers,
+    (e) => e.name,
+    (e) => e.name,
+    (e) => ({
+      key: e.name,
+      details: `Add trigger ${e.sourceTag} (${e.condition}) -> ${e.actionType}:${e.targetId}`,
+      risk: 'MEDIUM',
+    }),
+    null,
+    (e) => ({
+      key: e.name,
+      details: `Event "${e.name}" exists in .hwdev but not in workspace`,
+      risk: 'MEDIUM',
+    })
+  );
 
   // 6. Alarms
-  const targetAlms = new Map(hwdevSnapshot.alarms.map((a) => [a.name.toLowerCase(), a]));
-  const desiredAlms = new Map(project.alarms.map((a) => [a.name.toLowerCase(), a]));
-  for (const [k, a] of desiredAlms) {
-    const existing = targetAlms.get(k);
-    if (!existing) {
-      items.push({
-        entityType: 'alarm',
-        key: a.name,
-        change: 'ADDED',
-        details: `Add P${a.priority} ${a.condition} alarm on ${a.tagName} @ ${a.threshold}`,
-        risk: a.priority === 1 ? 'HIGH' : 'LOW',
-      });
-    } else if (existing.threshold !== a.threshold || existing.condition !== a.condition || existing.priority !== a.priority) {
-      items.push({
-        entityType: 'alarm',
-        key: a.name,
-        change: 'MODIFIED',
-        details: `Alarm spec changed (${existing.condition}@${existing.threshold} P${existing.priority} -> ${a.condition}@${a.threshold} P${a.priority})`,
-        risk: 'HIGH',
-      });
-    }
-  }
-  for (const [k, a] of targetAlms) {
-    if (!desiredAlms.has(k)) {
-      items.push({
-        entityType: 'alarm',
-        key: a.name,
-        change: 'REMOVED',
-        details: `Alarm "${a.name}" exists in .hwdev but not in workspace`,
-        risk: a.priority === 1 ? 'HIGH' : 'MEDIUM',
-      });
-    }
-  }
+  diffByName(
+    'alarm',
+    hwdevSnapshot.alarms,
+    project.alarms,
+    (a) => a.name,
+    (a) => a.name,
+    (a) => ({
+      key: a.name,
+      details: `Add P${a.priority} ${a.condition} alarm on ${a.tagName} @ ${a.threshold}`,
+      risk: a.priority === 1 ? 'HIGH' : 'LOW',
+    }),
+    (existing, a) =>
+      existing.threshold !== a.threshold || existing.condition !== a.condition || existing.priority !== a.priority
+        ? {
+            key: a.name,
+            details: `Alarm spec changed (${existing.condition}@${existing.threshold} P${existing.priority} -> ${a.condition}@${a.threshold} P${a.priority})`,
+            risk: 'HIGH',
+          }
+        : null,
+    (a) => ({
+      key: a.name,
+      details: `Alarm "${a.name}" exists in .hwdev but not in workspace`,
+      risk: a.priority === 1 ? 'HIGH' : 'MEDIUM',
+    })
+  );
 
   const byEntity: HwdevSemanticDiffResult['summary']['byEntity'] = {
     device: { added: 0, modified: 0, removed: 0 },
@@ -683,7 +632,7 @@ export function buildVersionedReleasePackage(params: {
 
   const files: Record<string, string> = {
     [params.hwExportFileName]: params.hwExportXml,
-    'project_snapshot.json': JSON.stringify(params.project, null, 2),
+    'project_snapshot.json': projectSnapshotJson,
     'safety_audit.json': JSON.stringify(params.safetyAudit, null, 2),
     'rollback_hwdev.ps1': rollbackScript,
   };

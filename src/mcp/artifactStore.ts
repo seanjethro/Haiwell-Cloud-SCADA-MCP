@@ -124,20 +124,31 @@ export class ArtifactStore {
     if (this.totalBytes < 0) this.totalBytes = 0;
   }
 
-  put(params: {
+  private storeRecord(params: {
+    hashInput: string | Buffer;
     content: string;
+    isBinary?: boolean;
+    buffer?: Buffer;
     mimeType: string;
     fileName?: string;
     sourceTool: string;
     fieldName: string;
+    lineCount: number;
+    preview: string | ((bytes: number, sha256: string) => string);
+    hint: (resourceUri: string, downloadUrl: string) => string;
   }): ArtifactReceipt {
     const nowMs = Date.now();
     this.pruneExpired(nowMs);
 
-    const sha256 = crypto.createHash('sha256').update(params.content, 'utf8').digest('hex');
+    const sha256 =
+      typeof params.hashInput === 'string'
+        ? crypto.createHash('sha256').update(params.hashInput, 'utf8').digest('hex')
+        : crypto.createHash('sha256').update(params.hashInput).digest('hex');
     const artifactId = `art_${sha256.slice(0, 12)}`;
-    const bytes = Buffer.byteLength(params.content, 'utf8');
-    const lineCount = countLines(params.content);
+    const bytes =
+      typeof params.hashInput === 'string'
+        ? Buffer.byteLength(params.hashInput, 'utf8')
+        : params.hashInput.length;
 
     const existing = this.items.get(artifactId);
     if (existing) {
@@ -145,25 +156,24 @@ export class ArtifactStore {
       this.items.delete(artifactId);
       existing.expiresAtMs = nowMs + this.ttlMs;
       this.items.set(artifactId, existing);
-    } else {
-      if (bytes <= this.maxTotalBytes) {
-        this.evictIfNeeded(bytes);
-        const record: StoredArtifact = {
-          artifactId,
-          content: params.content,
-          mimeType: params.mimeType,
-          fileName: params.fileName,
-          sourceTool: params.sourceTool,
-          fieldName: params.fieldName,
-          bytes,
-          sha256,
-          lineCount,
-          createdAt: new Date(nowMs).toISOString(),
-          expiresAtMs: nowMs + this.ttlMs,
-        };
-        this.items.set(artifactId, record);
-        this.totalBytes += bytes;
-      }
+    } else if (bytes <= this.maxTotalBytes) {
+      this.evictIfNeeded(bytes);
+      const record: StoredArtifact = {
+        artifactId,
+        content: params.content,
+        ...(params.isBinary ? { isBinary: true, buffer: params.buffer } : {}),
+        mimeType: params.mimeType,
+        fileName: params.fileName,
+        sourceTool: params.sourceTool,
+        fieldName: params.fieldName,
+        bytes,
+        sha256,
+        lineCount: params.lineCount,
+        createdAt: new Date(nowMs).toISOString(),
+        expiresAtMs: nowMs + this.ttlMs,
+      };
+      this.items.set(artifactId, record);
+      this.totalBytes += bytes;
     }
 
     const resourceUri = `haiwell://artifact/${artifactId}`;
@@ -174,15 +184,37 @@ export class ArtifactStore {
       resourceUri,
       downloadUrl,
       mimeType: params.mimeType,
+      ...(params.isBinary ? { isBinary: true } : {}),
       ...(params.fileName ? { fileName: params.fileName } : {}),
       bytes,
       approxTokens: Math.ceil(bytes / 4),
       sha256,
-      lineCount,
-      preview: safePreview(params.content),
+      lineCount: params.lineCount,
+      preview: typeof params.preview === 'function' ? params.preview(bytes, sha256) : params.preview,
       truncated: true,
-      hint: `Read via MCP resource "${resourceUri}" (or "${resourceUri}/lines/1/200"), GET ${downloadUrl}, or re-call with inline:true.`,
+      hint: params.hint(resourceUri, downloadUrl),
     };
+  }
+
+  put(params: {
+    content: string;
+    mimeType: string;
+    fileName?: string;
+    sourceTool: string;
+    fieldName: string;
+  }): ArtifactReceipt {
+    return this.storeRecord({
+      hashInput: params.content,
+      content: params.content,
+      mimeType: params.mimeType,
+      fileName: params.fileName,
+      sourceTool: params.sourceTool,
+      fieldName: params.fieldName,
+      lineCount: countLines(params.content),
+      preview: safePreview(params.content),
+      hint: (resourceUri, downloadUrl) =>
+        `Read via MCP resource "${resourceUri}" (or "${resourceUri}/lines/1/200"), GET ${downloadUrl}, or re-call with inline:true.`,
+    });
   }
 
   putBinary(params: {
@@ -193,60 +225,23 @@ export class ArtifactStore {
     fieldName: string;
     preview?: string;
   }): ArtifactReceipt {
-    const nowMs = Date.now();
-    this.pruneExpired(nowMs);
-
-    const sha256 = crypto.createHash('sha256').update(params.buffer).digest('hex');
-    const artifactId = `art_${sha256.slice(0, 12)}`;
-    const bytes = params.buffer.length;
-
-    const existing = this.items.get(artifactId);
-    if (existing) {
-      this.items.delete(artifactId);
-      existing.expiresAtMs = nowMs + this.ttlMs;
-      this.items.set(artifactId, existing);
-    } else if (bytes <= this.maxTotalBytes) {
-      this.evictIfNeeded(bytes);
-      const record: StoredArtifact = {
-        artifactId,
-        content: '',
-        isBinary: true,
-        buffer: Buffer.from(params.buffer),
-        mimeType: params.mimeType,
-        fileName: params.fileName,
-        sourceTool: params.sourceTool,
-        fieldName: params.fieldName,
-        bytes,
-        sha256,
-        lineCount: 0,
-        createdAt: new Date(nowMs).toISOString(),
-        expiresAtMs: nowMs + this.ttlMs,
-      };
-      this.items.set(artifactId, record);
-      this.totalBytes += bytes;
-    }
-
-    const resourceUri = `haiwell://artifact/${artifactId}`;
-    const downloadUrl = `/api/artifacts/${artifactId}`;
-    const preview =
-      params.preview ??
-      `Binary ${params.mimeType} (${(bytes / 1024).toFixed(1)} KB, sha256:${sha256.slice(0, 12)})`;
-    return {
-      _artifact: true,
-      artifactId,
-      resourceUri,
-      downloadUrl,
-      mimeType: params.mimeType,
+    const copied = Buffer.from(params.buffer);
+    return this.storeRecord({
+      hashInput: copied,
+      content: '',
       isBinary: true,
-      ...(params.fileName ? { fileName: params.fileName } : {}),
-      bytes,
-      approxTokens: Math.ceil(bytes / 4),
-      sha256,
+      buffer: copied,
+      mimeType: params.mimeType,
+      fileName: params.fileName,
+      sourceTool: params.sourceTool,
+      fieldName: params.fieldName,
       lineCount: 0,
-      preview,
-      truncated: true,
-      hint: `Download directly via GET ${downloadUrl} or read binary blob via MCP resource "${resourceUri}".`,
-    };
+      preview:
+        params.preview ??
+        ((bytes, sha256) => `Binary ${params.mimeType} (${(bytes / 1024).toFixed(1)} KB, sha256:${sha256.slice(0, 12)})`),
+      hint: (resourceUri, downloadUrl) =>
+        `Download directly via GET ${downloadUrl} or read binary blob via MCP resource "${resourceUri}".`,
+    });
   }
 
   get(artifactId: string): StoredArtifact | null {
@@ -337,16 +332,13 @@ const KNOWN_BLOB_FIELDS: Record<string, { mimeType: string; minBytes: number; ex
   xml: { mimeType: 'application/xml', minBytes: 512, ext: '.xml' },
   hwExportXml: { mimeType: 'application/xml', minBytes: 512, ext: '.hwExport' },
   nodeSet2Xml: { mimeType: 'application/xml', minBytes: 512, ext: '.xml' },
-  opcUaXml: { mimeType: 'application/xml', minBytes: 512, ext: '.xml' },
   svg: { mimeType: 'image/svg+xml', minBytes: 512, ext: '.svg' },
   svgMarkup: { mimeType: 'image/svg+xml', minBytes: 512, ext: '.svg' },
   script: { mimeType: 'text/plain; charset=utf-8', minBytes: 600, ext: '.ps1' },
-  pythonScript: { mimeType: 'text/x-python; charset=utf-8', minBytes: 600, ext: '.py' },
   powershellScript: { mimeType: 'text/plain; charset=utf-8', minBytes: 600, ext: '.ps1' },
   inspectScript: { mimeType: 'text/plain; charset=utf-8', minBytes: 600, ext: '.ps1' },
   rollbackScript: { mimeType: 'text/plain; charset=utf-8', minBytes: 600, ext: '.ps1' },
   csv: { mimeType: 'text/csv; charset=utf-8', minBytes: 1024, ext: '.csv' },
-  tagsCsv: { mimeType: 'text/csv; charset=utf-8', minBytes: 1024, ext: '.csv' },
   markdownReport: { mimeType: 'text/markdown; charset=utf-8', minBytes: 1200, ext: '.md' },
   asciiMap: { mimeType: 'text/plain; charset=utf-8', minBytes: 2048, ext: '.txt' },
 };
@@ -392,11 +384,7 @@ export function projectFields(data: unknown, fields?: string[]): unknown {
 export interface ResponseShapingOptions {
   inline?: boolean;
   fields?: string[];
-  stringSpilloverBytes?: number;
-  arraySpilloverBytes?: number;
-  arrayPreviewCount?: number;
   artifactStore?: ArtifactStore;
-  includeBudgetMeta?: boolean;
 }
 
 export interface ShapedMcpResponse {
@@ -405,6 +393,10 @@ export interface ShapedMcpResponse {
   approxTokens: number;
   bytes: number;
 }
+
+const STRING_SPILLOVER_BYTES = 4096;
+const ARRAY_SPILLOVER_BYTES = 6144;
+const ARRAY_PREVIEW_COUNT = 5;
 
 /**
  * Shapes an InvokeToolResult for token-efficient MCP transport:
@@ -418,9 +410,6 @@ export function shapeToolResultForMcp(
 ): ShapedMcpResponse {
   const store = options.artifactStore ?? defaultArtifactStore;
   const inline = options.inline === true;
-  const stringThreshold = options.stringSpilloverBytes ?? 4096;
-  const arrayThreshold = options.arraySpilloverBytes ?? 6144;
-  const arrayPreviewCount = options.arrayPreviewCount ?? 5;
   const spilledArtifacts: ArtifactReceipt[] = [];
 
   if (!rawResult.ok || rawResult.data === undefined) {
@@ -438,7 +427,7 @@ export function shapeToolResultForMcp(
       if (inline || fieldName === 'pdfBase64') return value;
       const bytes = Buffer.byteLength(value, 'utf8');
       const known = KNOWN_BLOB_FIELDS[fieldName];
-      const threshold = known ? known.minBytes : stringThreshold;
+      const threshold = known ? known.minBytes : STRING_SPILLOVER_BYTES;
       if (bytes >= threshold) {
         const receipt = store.put({
           content: value,
@@ -454,10 +443,10 @@ export function shapeToolResultForMcp(
     }
 
     if (Array.isArray(value)) {
-      if (!inline && value.length > arrayPreviewCount) {
+      if (!inline && value.length > ARRAY_PREVIEW_COUNT) {
         const serialized = JSON.stringify(value);
         const bytes = Buffer.byteLength(serialized, 'utf8');
-        if (bytes >= arrayThreshold) {
+        if (bytes >= ARRAY_SPILLOVER_BYTES) {
           const receipt = store.put({
             content: serialized,
             mimeType: 'application/json',
@@ -469,9 +458,9 @@ export function shapeToolResultForMcp(
           return {
             _spilledArray: true,
             totalItems: value.length,
-            shownItems: arrayPreviewCount,
+            shownItems: ARRAY_PREVIEW_COUNT,
             truncated: true,
-            previewItems: value.slice(0, arrayPreviewCount).map((el) => spillValue(el, fieldName, depth + 1)),
+            previewItems: value.slice(0, ARRAY_PREVIEW_COUNT).map((el) => spillValue(el, fieldName, depth + 1)),
             artifact: receipt,
           };
         }
@@ -505,14 +494,6 @@ export function shapeToolResultForMcp(
     ...(rawResult.idempotentReplay ? { idempotentReplay: true } : {}),
     data: shapedData,
   };
-
-  if (options.includeBudgetMeta) {
-    const preBytes = Buffer.byteLength(JSON.stringify(shapedResult), 'utf8');
-    shapedResult._budget = {
-      approxTokens: Math.ceil(preBytes / 4),
-      spilledCount: spilledArtifacts.length,
-    };
-  }
 
   const finalJson = JSON.stringify(shapedResult);
   const bytes = Buffer.byteLength(finalJson, 'utf8');

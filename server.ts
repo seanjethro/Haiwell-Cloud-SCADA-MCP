@@ -23,10 +23,9 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { createHaiwellMcpServer, getMcpServerInstructions } from './src/mcp/createMcpServer';
 import {
   buildServerDiscoverResult,
-  decorate2026JsonRpcResponse,
-  evaluatePostCallUrlElicitation,
-  evaluatePreCallElicitation,
   extractMcpRequestContext,
+  finalize2026Result,
+  handle2026PreCall,
   MCP_SUPPORTED_VERSIONS,
 } from './src/mcp/mcp2026Protocol';
 import {
@@ -290,55 +289,6 @@ export function createApp(
     next();
   });
 
-  // Strict JSON error middleware: NEVER return HTML error pages on malformed JSON, oversized payloads, or errors!
-  app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    const errObj = err && typeof err === 'object' ? (err as { type?: string; status?: number; message?: string }) : {};
-    const isMcpPath = normalizeHttpPath(req.path) === '/mcp';
-    if (errObj.type === 'entity.parse.failed') {
-      if (isMcpPath) {
-        res.status(400).json({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32700, message: 'Parse error: malformed JSON payload.' },
-        });
-        return;
-      }
-      res.status(400).json({
-        ok: false,
-        error: { code: 'INVALID_JSON', message: 'Request body contains malformed JSON.' },
-      });
-      return;
-    }
-    if (errObj.type === 'entity.too.large') {
-      if (isMcpPath) {
-        res.status(413).json({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32600, message: 'Request payload exceeds 2MB headless limit.' },
-        });
-        return;
-      }
-      res.status(413).json({
-        ok: false,
-        error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds 2MB limit.' },
-      });
-      return;
-    }
-    const status = typeof errObj.status === 'number' && errObj.status >= 400 && errObj.status < 600 ? errObj.status : 500;
-    if (isMcpPath) {
-      res.status(status).json({
-        jsonrpc: '2.0',
-        id: null,
-        error: { code: -32603, message: errObj.message ?? 'Internal server error' },
-      });
-      return;
-    }
-    res.status(status).json({
-      ok: false,
-      error: { code: 'INTERNAL_ERROR', message: errObj.message ?? 'Internal server error' },
-    });
-  });
-
   const computeProfileHash = (profile: ReturnType<typeof resolveToolProfile>): string => {
     if (profile === 'gateway') {
       return crypto.createHash('sha256').update(JSON.stringify(serializeGatewayCatalog())).digest('hex');
@@ -492,51 +442,18 @@ export function createApp(
     ) {
       const rpcObj = normalizedBody as Record<string, unknown>;
       const params = (rpcObj.params ?? {}) as Record<string, unknown>;
-      if (typeof params.name === 'string') {
-        const elicit = evaluatePreCallElicitation(
-          params.name,
-          (params.arguments && typeof params.arguments === 'object'
-            ? (params.arguments as Record<string, unknown>)
-            : {}),
-          reqCtx
-        );
-        if (elicit.action === 'elicit' && elicit.inputRequiredResult) {
-          res.setHeader('Mcp-Protocol-Version', reqCtx.protocolVersion);
-          res.setHeader('X-Execution-Time-Ms', (performance.now() - start).toFixed(3));
-          res.json({
-            jsonrpc: '2.0',
-            id: rpcObj.id ?? null,
-            result: elicit.inputRequiredResult,
-          });
-          return;
-        }
-        if (elicit.action === 'cancelled') {
-          res.setHeader('Mcp-Protocol-Version', reqCtx.protocolVersion);
-          res.setHeader('X-Execution-Time-Ms', (performance.now() - start).toFixed(3));
-          res.json(
-            decorate2026JsonRpcResponse(
-              {
-                jsonrpc: '2.0',
-                id: rpcObj.id ?? null,
-                result: {
-                  isError: false,
-                  content: [{ type: 'text', text: elicit.cancelMessage ?? 'Action cancelled.' }],
-                  structuredContent: { ok: false, cancelled: true, message: elicit.cancelMessage },
-                },
-              },
-              reqCtx.protocolVersion
-            )
-          );
-          return;
-        }
-        normalizedBody = {
-          ...rpcObj,
-          params: {
-            ...params,
-            arguments: elicit.mergedArgs,
-          },
-        };
+      const rawArgs =
+        params.arguments && typeof params.arguments === 'object'
+          ? (params.arguments as Record<string, unknown>)
+          : {};
+      const preCall = handle2026PreCall(rpcObj, rawArgs, reqCtx);
+      if ('immediateResponse' in preCall) {
+        res.setHeader('Mcp-Protocol-Version', reqCtx.protocolVersion);
+        res.setHeader('X-Execution-Time-Ms', (performance.now() - start).toFixed(3));
+        res.json(preCall.immediateResponse);
+        return;
       }
+      normalizedBody = { ...rpcObj, params: { ...params, arguments: preCall.mergedArgs } };
     }
 
     const server = borrowMcpServer(profile);
@@ -606,30 +523,7 @@ export function createApp(
         if (rawBuf.length > 0) {
           try {
             const parsed = JSON.parse(rawBuf.toString('utf-8')) as Record<string, unknown>;
-            const resObj =
-              parsed &&
-              typeof parsed === 'object' &&
-              !Array.isArray(parsed) &&
-              parsed.result &&
-              typeof parsed.result === 'object'
-                ? (parsed.result as Record<string, unknown>)
-                : undefined;
-            let transformed: unknown = parsed;
-            if (resObj && resObj.structuredContent && typeof resObj.structuredContent === 'object') {
-              const urlElicit = evaluatePostCallUrlElicitation(
-                resObj.structuredContent as Record<string, unknown>,
-                reqCtx,
-                baseUrl
-              );
-              if (urlElicit) {
-                transformed = {
-                  jsonrpc: '2.0',
-                  id: parsed.id ?? null,
-                  result: urlElicit,
-                };
-              }
-            }
-            transformed = decorate2026JsonRpcResponse(transformed, reqCtx.protocolVersion);
+            const transformed = finalize2026Result(parsed, reqCtx, baseUrl);
             finalBuf = Buffer.from(JSON.stringify(transformed), 'utf-8');
           } catch {
             // Non-JSON payload (e.g. empty 202 or raw SSE) passes through verbatim
@@ -1045,25 +939,40 @@ export function createApp(
     });
   });
 
-  app.post('/api/approvals/:challengeId/approve', (req, res) => {
+  const requireOperatorAction = (
+    req: express.Request,
+    res: express.Response,
+    allowedHeaders: string[],
+    errorCode: string,
+    defaultOperator: string
+  ): string | null => {
     const confirmHeader = String(req.headers['x-human-operator-confirm'] ?? '').trim().toUpperCase();
-    if (!approvalAdminToken && !authToken && confirmHeader !== 'APPROVE') {
+    if (!approvalAdminToken && !authToken && !allowedHeaders.includes(confirmHeader)) {
       res.status(403).json({
         ok: false,
         error: {
-          code: 'HUMAN_CONFIRM_HEADER_REQUIRED',
-          message:
-            'When HAIWELL_APPROVAL_ADMIN_TOKEN is not configured, include header "X-Human-Operator-Confirm: APPROVE" to confirm out-of-band operator sign-off.',
+          code: errorCode,
+          message: `When HAIWELL_APPROVAL_ADMIN_TOKEN is not configured, include header "X-Human-Operator-Confirm: ${allowedHeaders[0]}" to confirm out-of-band operator action.`,
         },
       });
-      return;
+      return null;
     }
-    const operatorName =
-      typeof req.body?.operatorName === 'string' && req.body.operatorName.trim().length > 0
-        ? req.body.operatorName
-        : typeof req.body?.approvedBy === 'string'
-          ? req.body.approvedBy
-          : '';
+    return typeof req.body?.operatorName === 'string' && req.body.operatorName.trim().length > 0
+      ? req.body.operatorName
+      : typeof req.body?.approvedBy === 'string' && req.body.approvedBy.trim().length > 0
+        ? req.body.approvedBy
+        : defaultOperator;
+  };
+
+  app.post('/api/approvals/:challengeId/approve', (req, res) => {
+    const operatorName = requireOperatorAction(
+      req,
+      res,
+      ['APPROVE'],
+      'HUMAN_CONFIRM_HEADER_REQUIRED',
+      ''
+    );
+    if (operatorName === null) return;
     const expectedPayloadSha256 =
       typeof req.body?.expectedPayloadSha256 === 'string' ? req.body.expectedPayloadSha256 : undefined;
     try {
@@ -1072,11 +981,7 @@ export function createApp(
         operatorName,
         expectedPayloadSha256
       );
-      res.json({
-        ok: true,
-        challenge: result.challenge,
-        approvalToken: result.approvalToken,
-      });
+      res.json({ ok: true, challenge: result.challenge, approvalToken: result.approvalToken });
     } catch (err) {
       res.status(400).json({
         ok: false,
@@ -1089,24 +994,14 @@ export function createApp(
   });
 
   app.post('/api/approvals/:challengeId/reject', (req, res) => {
-    const confirmHeader = String(req.headers['x-human-operator-confirm'] ?? '').trim().toUpperCase();
-    if (!approvalAdminToken && !authToken && confirmHeader !== 'REJECT' && confirmHeader !== 'APPROVE') {
-      res.status(403).json({
-        ok: false,
-        error: {
-          code: 'HUMAN_CONFIRM_HEADER_REQUIRED',
-          message:
-            'When HAIWELL_APPROVAL_ADMIN_TOKEN is not configured, include header "X-Human-Operator-Confirm: REJECT" to confirm out-of-band operator rejection.',
-        },
-      });
-      return;
-    }
-    const operatorName =
-      typeof req.body?.operatorName === 'string' && req.body.operatorName.trim().length > 0
-        ? req.body.operatorName
-        : typeof req.body?.approvedBy === 'string' && req.body.approvedBy.trim().length > 0
-          ? req.body.approvedBy
-          : 'operator';
+    const operatorName = requireOperatorAction(
+      req,
+      res,
+      ['REJECT', 'APPROVE'],
+      'HUMAN_CONFIRM_HEADER_REQUIRED',
+      'operator'
+    );
+    if (operatorName === null) return;
     const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
     try {
       const challenge = approvalGate.rejectChallengeAsHuman(req.params.challengeId, operatorName, reason);
@@ -1293,37 +1188,53 @@ export function createApp(
     });
   });
 
-  // Final strict JSON error handler for any synchronous/async route throw (ZERO HTML ever!)
+  // Final strict JSON error handler for body parsing and any synchronous/async route throw (ZERO HTML ever!)
   app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    const errObj = err && typeof err === 'object' ? (err as { status?: number; message?: string }) : {};
-    const status = typeof errObj.status === 'number' && errObj.status >= 400 && errObj.status < 600 ? errObj.status : 500;
-    if (normalizeHttpPath(req.path) === '/mcp') {
-      res.status(status).json({
-        jsonrpc: '2.0',
-        id: null,
-        error: { code: -32603, message: errObj.message ?? 'Internal server error' },
-      });
+    const errObj = err && typeof err === 'object' ? (err as { type?: string; status?: number; message?: string }) : {};
+    const isMcpPath = normalizeHttpPath(req.path) === '/mcp';
+    if (errObj.type === 'entity.parse.failed') {
+      res.status(400).json(
+        isMcpPath
+          ? { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: malformed JSON payload.' } }
+          : { ok: false, error: { code: 'INVALID_JSON', message: 'Request body contains malformed JSON.' } }
+      );
       return;
     }
-    res.status(status).json({
-      ok: false,
-      error: { code: 'INTERNAL_ERROR', message: errObj.message ?? 'Internal server error' },
-    });
+    if (errObj.type === 'entity.too.large') {
+      res.status(413).json(
+        isMcpPath
+          ? { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request payload exceeds 2MB headless limit.' } }
+          : { ok: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds 2MB limit.' } }
+      );
+      return;
+    }
+    const status = typeof errObj.status === 'number' && errObj.status >= 400 && errObj.status < 600 ? errObj.status : 500;
+    res.status(status).json(
+      isMcpPath
+        ? { jsonrpc: '2.0', id: null, error: { code: -32603, message: errObj.message ?? 'Internal server error' } }
+        : { ok: false, error: { code: 'INTERNAL_ERROR', message: errObj.message ?? 'Internal server error' } }
+    );
   });
 
   return app;
 }
 
-const entryBase = process.argv[1] ? path.basename(process.argv[1]) : '';
-if (
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === __filename &&
-  (entryBase === 'server.ts' || entryBase === 'server.js')
-) {
-  const app = createApp(defaultProjectStore);
-  const httpServer = app.listen(PORT, '0.0.0.0', () => {
+export function startHttpServer(options: {
+  port?: number;
+  host?: string;
+  profile?: ReturnType<typeof resolveToolProfile>;
+  store?: HaiwellProjectStore;
+} = {}) {
+  const port = options.port ?? PORT;
+  const host = options.host ?? '0.0.0.0';
+  if (options.profile) {
+    process.env.HAIWELL_MCP_PROFILE = options.profile;
+  }
+  const app = createApp(options.store ?? defaultProjectStore);
+  const httpServer = app.listen(port, host, () => {
+    const profileLabel = options.profile ? `profile=${options.profile}, ` : '';
     console.log(
-      `[haiwell-cloud-scada-mcp] headless server listening on http://0.0.0.0:${PORT} (${HAIWELL_TOOLS.length} tools, ZERO UI)`
+      `[haiwell-cloud-scada-mcp] v${SERVER_VERSION} headless HTTP server listening on http://${host}:${port} (${profileLabel}${HAIWELL_TOOLS.length} total tools, ZERO UI)`
     );
   });
   const shutdown = (signal: string) => {
@@ -1333,4 +1244,14 @@ if (
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
+  return httpServer;
+}
+
+const entryBase = process.argv[1] ? path.basename(process.argv[1]) : '';
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === __filename &&
+  (entryBase === 'server.ts' || entryBase === 'server.js')
+) {
+  startHttpServer({ port: PORT, host: '0.0.0.0', store: defaultProjectStore });
 }

@@ -8,6 +8,7 @@
 
 import dns from 'node:dns';
 import net from 'node:net';
+import { escapeXml } from './tools/shared';
 import type { HaiwellProject, MqttTopicBinding, OpcUaNodeMapping, TagDataType } from './types';
 
 export interface MqttValidationResult {
@@ -70,29 +71,6 @@ function nextSparkplugSeq(projectId: string): number {
   return next;
 }
 
-function mapTagTypeToSparkplugB(dt: TagDataType): string {
-  switch (dt) {
-    case 'BOOL':
-      return 'Boolean';
-    case 'INT16':
-      return 'Int16';
-    case 'UINT16':
-    case 'BCD16':
-      return 'UInt16';
-    case 'INT32':
-      return 'Int32';
-    case 'UINT32':
-    case 'BCD32':
-      return 'UInt32';
-    case 'FLOAT32':
-      return 'Float';
-    case 'FLOAT64':
-      return 'Double';
-    case 'STRING':
-      return 'String';
-  }
-}
-
 export function buildMqttPayload(
   project: HaiwellProject,
   binding: MqttTopicBinding
@@ -110,7 +88,7 @@ export function buildMqttPayload(
         return {
           name: tagName,
           timestamp: ts,
-          dataType: tag ? mapTagTypeToSparkplugB(tag.dataType) : 'Float',
+          dataType: tag ? mapTagTypeToOpcUa(tag.dataType).name : 'Float',
           value: tag?.currentValue ?? null,
           properties: {
             quality: tag?.quality ?? 'UNCERTAIN',
@@ -256,18 +234,28 @@ function extractEmbeddedIpv4FromIpv6(h: number[]): string | null {
   return null;
 }
 
+function normalizeHostLiteral(raw: string): string {
+  return raw.trim().replace(/^\[|\]$/g, '').split('%')[0].replace(/\.+$/, '');
+}
+
+function getEmbeddedLoopbackFromIpv6(host: string): string | null {
+  const hextets = expandIpv6ToHextets(host);
+  if (!hextets) return null;
+  const embedded = extractEmbeddedIpv4FromIpv6(hextets);
+  return embedded && /^127\./.test(embedded) ? embedded : null;
+}
+
 function isLoopbackIp(ip: string): boolean {
-  const clean = ip.trim().replace(/^\[|\]$/g, '').split('%')[0].replace(/\.+$/, '');
+  const clean = normalizeHostLiteral(ip);
   if (/^127\./.test(clean)) return true;
   const hextets = expandIpv6ToHextets(clean);
   if (!hextets) return false;
   if (hextets.slice(0, 7).every((v) => v === 0) && hextets[7] === 1) return true;
-  const embedded = extractEmbeddedIpv4FromIpv6(hextets);
-  return Boolean(embedded && /^127\./.test(embedded));
+  return Boolean(getEmbeddedLoopbackFromIpv6(clean));
 }
 
 export function isBlockedSsrfHost(rawHost: string, options: { blockLoopback?: boolean } = {}): boolean {
-  const host = rawHost.trim().replace(/^\[|\]$/g, '').split('%')[0].replace(/\.+$/, '');
+  const host = normalizeHostLiteral(rawHost);
   if (!host) return true;
   if (BLOCKED_METADATA_HOSTNAMES.test(host)) return true;
 
@@ -359,16 +347,15 @@ export async function probeTcpEndpoint(
   }
 
   const boundedTimeout = Number.isFinite(timeoutMs) ? Math.max(50, Math.min(timeoutMs, 30_000)) : 1500;
-  const cleanHost = host.trim().replace(/^\[|\]$/g, '').split('%')[0].replace(/\.+$/, '');
+  const cleanHost = normalizeHostLiteral(host);
   const start = performance.now();
   const deadline = start + boundedTimeout;
   const targets: Array<{ ip: string; family?: number }> = [];
 
   if (net.isIP(cleanHost) !== 0) {
     if (net.isIP(cleanHost) === 6) {
-      const hextets = expandIpv6ToHextets(cleanHost);
-      const embedded = hextets ? extractEmbeddedIpv4FromIpv6(hextets) : null;
-      if (embedded && /^127\./.test(embedded)) {
+      const embedded = getEmbeddedLoopbackFromIpv6(cleanHost);
+      if (embedded) {
         return {
           reachable: false,
           latencyMs: 0,
@@ -473,16 +460,6 @@ const TAG_TO_OPCUA_TYPE: Record<TagDataType, { name: string; nodeId: string }> =
 
 export function mapTagTypeToOpcUa(dataType: TagDataType): { name: string; nodeId: string } {
   return TAG_TO_OPCUA_TYPE[dataType] ?? { name: 'Double', nodeId: 'i=11' };
-}
-
-function escapeXml(str: string): string {
-  return str
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
 }
 
 export function generateOpcUaNodeSet2Xml(project: HaiwellProject): string {

@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { decodeXmlEntities } from './tools/shared';
 
 const execFileAsync = promisify(execFile);
 
@@ -57,17 +58,6 @@ const HAIWELL_CONFIG_LANG_MAP: Record<string, string> = {
   '3': 'portuguese',
 };
 
-function decodeXmlEntities(value: string): string {
-  return value
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number.parseInt(dec, 10)));
-}
-
 function normalizeHaiwellMnemonic(value: string): string {
   return value.replace(/\(#([A-Za-z0-9])\)/g, '($1)').trim();
 }
@@ -76,8 +66,8 @@ function extractXmlStringTag(tagBody: string): { name: string; text: string } | 
   const nameMatch = /\bname\s*=\s*"([^"]*)"/i.exec(tagBody);
   const textMatch = /\btext\s*=\s*"([^"]*)"/i.exec(tagBody);
   if (!nameMatch || !textMatch) return null;
-  const name = decodeXmlEntities(nameMatch[1]).trim().toLowerCase();
-  const text = normalizeHaiwellMnemonic(decodeXmlEntities(textMatch[1]));
+  const name = decodeXmlEntities(nameMatch[1], true).trim().toLowerCase();
+  const text = normalizeHaiwellMnemonic(decodeXmlEntities(textMatch[1], true));
   if (!name || !text) return null;
   return { name, text };
 }
@@ -95,7 +85,7 @@ export function parseHaiwellLngContent(content: string, language = 'en'): Haiwel
     const groupRegex = /<Group\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/Group>/gi;
     let groupMatch: RegExpExecArray | null;
     while ((groupMatch = groupRegex.exec(content)) !== null) {
-      const groupName = decodeXmlEntities(groupMatch[1]).trim().toLowerCase();
+      const groupName = decodeXmlEntities(groupMatch[1], true).trim().toLowerCase();
       const inner = groupMatch[2];
       const stringTagRegex = /<String\b([^>]*?)\/?>/gi;
       let strMatch: RegExpExecArray | null;
@@ -436,6 +426,160 @@ function normalizeMatchText(label: string): string {
     .trim();
 }
 
+const PS_UIPI_PROCESS_CHECK = (varName: string, requireNonZeroHandle: boolean): string[] => [
+  `  ${varName} = Get-Process -Name 'Scada.Develop' -ErrorAction SilentlyContinue | Select-Object -First 1`,
+  `  if (${varName}) {`,
+  `    $canReadPath = $false`,
+  `    try { $canReadPath = [bool]${varName}.Path } catch { $canReadPath = $false }`,
+  `    if (-not $canReadPath) {`,
+  `      throw "DESKTOP_WINDOW_INACCESSIBLE: Scada.Develop (PID $(${varName}.Id)) is already running with higher Windows elevation (UIPI). Restart the MCP server / terminal as Administrator."`,
+  `    }`,
+  ...(requireNonZeroHandle
+    ? [
+        `    if (${varName}.MainWindowHandle -eq 0) {`,
+        `      throw "DESKTOP_WINDOW_INACCESSIBLE: Scada.Develop (PID $(${varName}.Id)) is already running, but its UI window handle is 0 (inaccessible from this desktop session). Run the MCP server on the interactive WinSta0\\Default desktop."`,
+        `    }`,
+      ]
+    : [
+        `    throw "DESKTOP_WINDOW_INACCESSIBLE: Scada.Develop (PID $(${varName}.Id)) is running, but its main window handle is 0 (inaccessible from this desktop session). Ensure the MCP server runs on the interactive WinSta0\\Default desktop."`,
+      ]),
+  `  }`,
+];
+
+async function runEncodedPowerShell(
+  psScript: string,
+  timeoutMs: number,
+  failPrefix: string,
+  permMessage: string,
+  fallbackMsg: string
+): Promise<string> {
+  try {
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded],
+      { timeout: timeoutMs }
+    );
+    return stdout;
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & { stderr?: string };
+    const detail = e.stderr?.trim() || e.message || fallbackMsg;
+    if (e.code === 'EACCES' || e.code === 'EPERM' || /not supported|access is denied/i.test(detail)) {
+      throw new Error(`OS_PERMISSION_DENIED: ${permMessage} (${e.code ?? 'SANDBOX_BLOCK'}).`);
+    }
+    throw new Error(`${failPrefix}: ${detail}`);
+  }
+}
+
+function buildHeadlessDotNetPsScript(params: {
+  payload: Record<string, unknown>;
+  preambleLines?: string[];
+  csharpLines: string[];
+  referencedAssemblies: string;
+  invokeLine: string;
+  marker: string;
+  jsonDepth: number;
+  exitLine: string;
+}): string {
+  const payloadB64 = Buffer.from(JSON.stringify(params.payload), 'utf8').toString('base64');
+  return [
+    `$ErrorActionPreference = 'Stop'`,
+    `$cfgJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${payloadB64}'))`,
+    `$cfg = $cfgJson | ConvertFrom-Json`,
+    ...(params.preambleLines ?? []),
+    ``,
+    `Add-Type -TypeDefinition @'`,
+    ...params.csharpLines,
+    `'@ -ReferencedAssemblies ${params.referencedAssemblies}`,
+    ``,
+    params.invokeLine,
+    `Write-Output ("${params.marker}" + ($res | ConvertTo-Json -Depth ${params.jsonDepth} -Compress))`,
+    params.exitLine,
+  ].join('\n');
+}
+
+function csharpBootstrapProjectLines(includeDevelopExe: boolean): string[] {
+  return [
+    `            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);`,
+    `            AppDomain.CurrentDomain.AssemblyResolve += (s, e) => {`,
+    `                string name = e.Name.Split(',')[0].Trim();`,
+    `                if (!seen.Add(name)) return null;`,
+    `                foreach (var ext in new[] { ".dll", ".exe" }) {`,
+    `                    string p = Path.Combine(installDir, name + ext);`,
+    `                    if (File.Exists(p)) return Assembly.LoadFrom(p);`,
+    `                }`,
+    `                return null;`,
+    `            };`,
+    `            Environment.CurrentDirectory = installDir;`,
+    `            var startupField = typeof(Application).GetField("startupPath", BindingFlags.Static | BindingFlags.NonPublic);`,
+    `            var execField = typeof(Application).GetField("executablePath", BindingFlags.Static | BindingFlags.NonPublic);`,
+    `            if (startupField != null) startupField.SetValue(null, installDir);`,
+    `            if (execField != null) execField.SetValue(null, Path.Combine(installDir, "Scada.Develop.exe"));`,
+    `            var asmCommon = Assembly.LoadFrom(Path.Combine(installDir, "Scada.Common.dll"));`,
+    `            var asmPrj = Assembly.LoadFrom(Path.Combine(installDir, "Scada.Project.dll"));`,
+    ...(includeDevelopExe ? [`            var asmDev = Assembly.LoadFrom(Path.Combine(installDir, "Scada.Develop.exe"));`] : []),
+    `            var hwCommon = asmCommon.GetType("Scada.Common.HwCommon");`,
+    `            hwCommon.GetMethod("Init", BindingFlags.Public | BindingFlags.Static).Invoke(null, null);`,
+  ];
+}
+
+function csharpCleanupProjectLines(guardOpeningEntry: boolean): string[] {
+  const cond = guardOpeningEntry ? 'loaded != null && prjType != null && !isExactOpeningEntry' : 'loaded != null && prjType != null';
+  return [
+    `            if (${cond}) {`,
+    `                try { prjType.GetMethod("RemoveFromOpeningProject").Invoke(loaded, new object[] { hwdevPath }); } catch {}`,
+    `            }`,
+    `            if (hiddenForm != null) { try { hiddenForm.Dispose(); } catch {} }`,
+  ];
+}
+
+async function runSysWow64PsMarkerScript(
+  tmpPrefix: string,
+  psPath: string,
+  script: string,
+  marker: string,
+  timeoutMs: number,
+  maxBuffer: number,
+  fallbackErr: string
+): Promise<{ parsed: Record<string, unknown> | null; stdout: string; error?: string; threw: boolean }> {
+  const tmpPs1Path = path.join(
+    os.tmpdir(),
+    `${tmpPrefix}_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.ps1`
+  );
+  const parseMarker = (text: string): Record<string, unknown> | null => {
+    const idx = text.lastIndexOf(marker);
+    if (idx < 0) return null;
+    const line = text.slice(idx + marker.length).split(/\r?\n/)[0]?.trim();
+    if (!line) return null;
+    try {
+      return JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  };
+  try {
+    fs.writeFileSync(tmpPs1Path, script, 'utf8');
+    const { stdout } = await execFileAsync(
+      psPath,
+      ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', tmpPs1Path],
+      { timeout: timeoutMs, windowsHide: true, maxBuffer }
+    );
+    return { parsed: parseMarker(stdout), stdout, threw: false };
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+    const stdout = e.stdout ?? '';
+    const parsed = parseMarker(stdout);
+    const detail = (e.stderr || e.stdout || e.message || fallbackErr).trim();
+    return { parsed, stdout, error: detail, threw: true };
+  } finally {
+    try {
+      fs.rmSync(tmpPs1Path, { force: true });
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+}
+
 export function buildLaunchPowerShellScript(options: {
   exePath: string;
   projectFilePath?: string;
@@ -451,17 +595,7 @@ export function buildLaunchPowerShellScript(options: {
     `$ErrorActionPreference = 'Stop'`,
     `$existing = Get-Process -Name 'Scada.Develop' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'Haiwell Cloud Scada' } | Select-Object -First 1`,
     `if (-not $existing) {`,
-    `  $otherProc = Get-Process -Name 'Scada.Develop' -ErrorAction SilentlyContinue | Select-Object -First 1`,
-    `  if ($otherProc) {`,
-    `    $canReadPath = $false`,
-    `    try { $canReadPath = [bool]$otherProc.Path } catch { $canReadPath = $false }`,
-    `    if (-not $canReadPath) {`,
-    `      throw "DESKTOP_WINDOW_INACCESSIBLE: Scada.Develop (PID $($otherProc.Id)) is already running with higher Windows elevation (UIPI). Restart the MCP server / terminal as Administrator."`,
-    `    }`,
-    `    if ($otherProc.MainWindowHandle -eq 0) {`,
-    `      throw "DESKTOP_WINDOW_INACCESSIBLE: Scada.Develop (PID $($otherProc.Id)) is already running, but its UI window handle is 0 (inaccessible from this desktop session). Run the MCP server on the interactive WinSta0\\Default desktop."`,
-    `    }`,
-    `  }`,
+    ...PS_UIPI_PROCESS_CHECK('$otherProc', true),
     `  Start-Process -FilePath '${exeEsc}' ${argClause}`.trimEnd(),
     `}`,
     `$deadline = (Get-Date).AddSeconds(${timeoutSec})`,
@@ -509,30 +643,19 @@ export async function launchHaiwellDesktop(options: {
     throw new Error(`DESKTOP_EXE_NOT_FOUND: Scada.Develop.exe was not found at "${info.exePath}".`);
   }
 
-  try {
-    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded],
-      { timeout: (timeoutSec + 10) * 1000 }
-    );
-    const parsed = JSON.parse(stdout.trim() || '{}');
-    return {
-      executed: true,
-      dryRun: false,
-      exePath: info.exePath,
-      window: parsed,
-    };
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException & { stderr?: string };
-    const detail = e.stderr?.trim() || e.message || 'Unknown error launching Scada.Develop.exe';
-    if (e.code === 'EACCES' || e.code === 'EPERM' || /not supported|access is denied/i.test(detail)) {
-      throw new Error(
-        `OS_PERMISSION_DENIED: Cannot launch "${info.exePath}" (${e.code ?? 'SANDBOX_BLOCK'}). Run the MCP server with matching Windows desktop elevation.`
-      );
-    }
-    throw new Error(`DESKTOP_LAUNCH_FAILED: ${detail}`);
-  }
+  const stdout = await runEncodedPowerShell(
+    psScript,
+    (timeoutSec + 10) * 1000,
+    'DESKTOP_LAUNCH_FAILED',
+    `Cannot launch "${info.exePath}"`,
+    'Unknown error launching Scada.Develop.exe'
+  );
+  return {
+    executed: true,
+    dryRun: false,
+    exePath: info.exePath,
+    window: JSON.parse(stdout.trim() || '{}'),
+  };
 }
 
 export interface NewDesktopProjectOptions {
@@ -721,15 +844,7 @@ export function buildNewProjectPowerShellScript(options: NewDesktopProjectOption
     ``,
     `$proc = Get-Process -Name 'Scada.Develop' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match 'Haiwell Cloud Scada' } | Select-Object -First 1`,
     `if (-not $proc) {`,
-    `  $anyProc = Get-Process -Name 'Scada.Develop' -ErrorAction SilentlyContinue | Select-Object -First 1`,
-    `  if ($anyProc) {`,
-    `    $canReadPath = $false`,
-    `    try { $canReadPath = [bool]$anyProc.Path } catch { $canReadPath = $false }`,
-    `    if (-not $canReadPath) {`,
-    `      throw "DESKTOP_WINDOW_INACCESSIBLE: Scada.Develop (PID $($anyProc.Id)) is running with higher Windows elevation (UIPI). Restart the MCP server / terminal as Administrator."`,
-    `    }`,
-    `    throw "DESKTOP_WINDOW_INACCESSIBLE: Scada.Develop (PID $($anyProc.Id)) is running, but its main window handle is 0 (inaccessible from this desktop session). Ensure the MCP server runs on the interactive WinSta0\\Default desktop."`,
-    `  }`,
+    ...PS_UIPI_PROCESS_CHECK('$anyProc', false),
     `  throw 'Haiwell Cloud Scada main window is not running. Call haiwell_desktop_launch first.'`,
     `}`,
     `$mainWin = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)`,
@@ -835,28 +950,18 @@ export async function createNewHaiwellProjectOnDesktop(options: NewDesktopProjec
     throw new Error(`DESKTOP_EXE_NOT_FOUND: Scada.Develop.exe was not found at "${info.exePath}".`);
   }
 
-  try {
-    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded],
-      { timeout: 30_000 }
-    );
-    return {
-      executed: true,
-      dryRun: false,
-      result: JSON.parse(stdout.trim() || '{}'),
-    };
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException & { stderr?: string };
-    const detail = e.stderr?.trim() || e.message || 'Unknown UIA failure';
-    if (e.code === 'EACCES' || e.code === 'EPERM' || /not supported|access is denied/i.test(detail)) {
-      throw new Error(
-        `OS_PERMISSION_DENIED: Cannot execute PowerShell UIA automation (${e.code ?? 'SANDBOX_BLOCK'}).`
-      );
-    }
-    throw new Error(`DESKTOP_NEW_PROJECT_FAILED: ${detail}`);
-  }
+  const stdout = await runEncodedPowerShell(
+    psScript,
+    30_000,
+    'DESKTOP_NEW_PROJECT_FAILED',
+    'Cannot execute PowerShell UIA automation',
+    'Unknown UIA failure'
+  );
+  return {
+    executed: true,
+    dryRun: false,
+    result: JSON.parse(stdout.trim() || '{}'),
+  };
 }
 
 export interface HwExportImportScriptOptions {
@@ -872,6 +977,52 @@ export interface HwExportImportScriptOptions {
  * and saves the .hwdev project. Requires Administrator elevation because Scada.Develop.exe
  * runs elevated (Windows UIPI).
  */
+const PYWINAUTO_COMMON_HELPERS = `if not ctypes.windll.shell32.IsUserAnAdmin():
+    print("Run from an Administrator PowerShell (Scada.Develop.exe requires elevation).", file=sys.stderr)
+    sys.exit(2)
+
+def find_win():
+    for w in Desktop(backend="uia").windows(title_re=r"(?i)^Haiwell Cloud Scada\\\\[.*"):
+        if w.is_visible() and w.rectangle().width() > 600:
+            return w
+    return None
+
+def ensure_main_win(hwdev):
+    win = find_win()
+    if win is None:
+        subprocess.Popen([HAIWELL_EXE, str(hwdev)])
+        for _ in range(50):
+            win = find_win()
+            if win is not None:
+                break
+            time.sleep(0.8)
+    if win is None:
+        raise RuntimeError("Timed out waiting for Haiwell Cloud Scada")
+    win.set_focus()
+    return win
+
+def submit_hwexport_dialog(main_win, hwexp, save_wait=2.0):
+    time.sleep(0.8)
+    file_dlg = next((w for w in Desktop(backend="uia").windows() if w.process_id() == main_win.process_id() and w.handle != main_win.handle and w.is_visible()), None)
+    if file_dlg is None:
+        raise RuntimeError("File Open dialog not found")
+    edits = file_dlg.descendants(control_type="Edit")
+    target_edit = next((e for e in edits if (e.element_info.automation_id or "").strip() == "1148"), None)
+    if target_edit is None:
+        target_edit = next((e for e in edits if (e.element_info.name or "").strip().lower() in ("file name:", "file name")), None)
+    if target_edit is None:
+        raise RuntimeError("File name Edit box (auto_id='1148') not found")
+    target_edit.click_input()
+    keyboard.send_keys("^a{BACKSPACE}")
+    target_edit.set_edit_text(str(hwexp))
+    ok_btn = next((b for b in file_dlg.descendants(control_type="Button") if (b.element_info.automation_id or "").strip() == "1"), None)
+    if ok_btn is not None:
+        ok_btn.click_input()
+    else:
+        keyboard.send_keys("{ENTER}")
+    time.sleep(save_wait)
+    keyboard.send_keys("^s")`;
+
 export function buildHwExportImportScript(options: HwExportImportScriptOptions): string {
   const exePath =
     options.haiwellExePath ?? 'C:\\Program Files (x86)\\Haiwell\\HaiwellScada3\\Scada.Develop.exe';
@@ -885,30 +1036,10 @@ HWDEV_PATH = Path(${JSON.stringify(options.hwdevPath)})
 HWEXPORT_PATH = Path(${JSON.stringify(options.hwExportPath)})
 DELETE_PREFIXES = ${prefixes}
 
-if not ctypes.windll.shell32.IsUserAnAdmin():
-    print("Run from an Administrator PowerShell (Scada.Develop.exe requires elevation).", file=sys.stderr)
-    sys.exit(2)
+${PYWINAUTO_COMMON_HELPERS}
 
 shutil.copy2(HWDEV_PATH, HWDEV_PATH.with_suffix(".hwdev.bak"))
-
-def find_win():
-    for w in Desktop(backend="uia").windows(title_re=r"(?i)^Haiwell Cloud Scada\\\\[.*"):
-        if w.is_visible() and w.rectangle().width() > 600:
-            return w
-    return None
-
-main_win = find_win()
-if main_win is None:
-    subprocess.Popen([HAIWELL_EXE, str(HWDEV_PATH)])
-    for _ in range(50):
-        main_win = find_win()
-        if main_win is not None:
-            break
-        time.sleep(0.8)
-if main_win is None:
-    raise RuntimeError("Timed out waiting for Haiwell Cloud Scada")
-
-main_win.set_focus()
+main_win = ensure_main_win(HWDEV_PATH)
 time.sleep(1.5)
 
 def find_item(prefix, exact=False):
@@ -943,26 +1074,7 @@ pdisp = find_item("Project display", exact=True)
 pdisp.click_input(button="right")
 if not click_menu(("Import",)):
     raise RuntimeError("Import menu item not found")
-time.sleep(0.8)
-file_dlg = next((w for w in Desktop(backend="uia").windows() if w.process_id() == main_win.process_id() and w.handle != main_win.handle and w.is_visible()), None)
-if file_dlg is None:
-    raise RuntimeError("File Open dialog not found")
-edits = file_dlg.descendants(control_type="Edit")
-target_edit = next((e for e in edits if (e.element_info.automation_id or "").strip() == "1148"), None)
-if target_edit is None:
-    target_edit = next((e for e in edits if (e.element_info.name or "").strip().lower() in ("file name:", "file name")), None)
-if target_edit is None:
-    raise RuntimeError("File name Edit box (auto_id='1148') not found")
-target_edit.click_input()
-keyboard.send_keys("^a{BACKSPACE}")
-target_edit.set_edit_text(str(HWEXPORT_PATH))
-ok_btn = next((b for b in file_dlg.descendants(control_type="Button") if (b.element_info.automation_id or "").strip() == "1"), None)
-if ok_btn is not None:
-    ok_btn.click_input()
-else:
-    keyboard.send_keys("{ENTER}")
-time.sleep(2.0)
-keyboard.send_keys("^s")
+submit_hwexport_dialog(main_win, HWEXPORT_PATH, 2.0)
 `;
 }
 
@@ -993,18 +1105,10 @@ DONE_DIR = INBOX_DIR / "done"
 HEARTBEAT_FILE = INBOX_DIR / "watcher.heartbeat.json"
 RESULT_FILE = INBOX_DIR / "last_result.json"
 
-if not ctypes.windll.shell32.IsUserAnAdmin():
-    print("Run from an Administrator PowerShell (Scada.Develop.exe requires elevation).", file=sys.stderr)
-    sys.exit(2)
+${PYWINAUTO_COMMON_HELPERS}
 
 INBOX_DIR.mkdir(parents=True, exist_ok=True)
 DONE_DIR.mkdir(parents=True, exist_ok=True)
-
-def find_win():
-    for w in Desktop(backend="uia").windows(title_re=r"(?i)^Haiwell Cloud Scada\\\\[.*"):
-        if w.is_visible() and w.rectangle().width() > 600:
-            return w
-    return None
 
 while True:
     HEARTBEAT_FILE.write_text(json.dumps({"pid": ctypes.windll.kernel32.GetCurrentProcessId(), "updatedAt": time.time(), "inboxDir": str(INBOX_DIR)}), encoding="utf-8")
@@ -1015,41 +1119,14 @@ while True:
             hwexp = Path(job["hwExportPath"])
             if hwdev.exists():
                 shutil.copy2(hwdev, hwdev.with_suffix(".hwdev.bak"))
-            main_win = find_win()
-            if main_win is None:
-                subprocess.Popen([HAIWELL_EXE, str(hwdev)])
-                for _ in range(50):
-                    main_win = find_win()
-                    if main_win is not None:
-                        break
-                    time.sleep(0.8)
-            if main_win is None:
-                raise RuntimeError("Timed out waiting for Haiwell Cloud Scada")
-            main_win.set_focus()
+            main_win = ensure_main_win(hwdev)
             pdisp = next((it for it in main_win.descendants(control_type="TreeItem") if it.window_text() == "Project display"), None)
             if pdisp is None:
                 raise RuntimeError("Project display not found")
             pdisp.click_input(button="right")
             time.sleep(0.35)
             keyboard.send_keys("{DOWN}{ENTER}")
-            time.sleep(0.8)
-            file_dlg = next((w for w in Desktop(backend="uia").windows() if w.process_id() == main_win.process_id() and w.handle != main_win.handle and w.is_visible()), None)
-            if file_dlg is None:
-                raise RuntimeError("File Open dialog not found")
-            edits = file_dlg.descendants(control_type="Edit")
-            target_edit = next((e for e in edits if (e.element_info.automation_id or "").strip() == "1148"), None)
-            if target_edit is None:
-                raise RuntimeError("File name Edit box (auto_id='1148') not found")
-            target_edit.click_input()
-            keyboard.send_keys("^a{BACKSPACE}")
-            target_edit.set_edit_text(str(hwexp))
-            ok_btn = next((b for b in file_dlg.descendants(control_type="Button") if (b.element_info.automation_id or "").strip() == "1"), None)
-            if ok_btn is not None:
-                ok_btn.click_input()
-            else:
-                keyboard.send_keys("{ENTER}")
-            time.sleep(1.5)
-            keyboard.send_keys("^s")
+            submit_hwexport_dialog(main_win, hwexp, 1.5)
             RESULT_FILE.write_text(json.dumps({"jobId": job.get("jobId", jf.stem), "ok": True, "importedWindows": [], "timestamp": datetime.now(timezone.utc).isoformat(), "error": None}), encoding="utf-8")
         except Exception as exc:
             RESULT_FILE.write_text(json.dumps({"jobId": jf.stem, "ok": False, "importedWindows": [], "timestamp": datetime.now(timezone.utc).isoformat(), "error": str(exc)}), encoding="utf-8")
@@ -1202,12 +1279,9 @@ export function buildHeadlessHwExportDeployScript(options: HeadlessHwExportDeplo
     abortIfScadaDevelopRunning: options.abortIfScadaDevelopRunning !== false,
     createBackup: options.createBackup !== false,
   };
-  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
-
-  return [
-    `$ErrorActionPreference = 'Stop'`,
-    `$cfgJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${payloadB64}'))`,
-    `$cfg = $cfgJson | ConvertFrom-Json`,
+  return buildHeadlessDotNetPsScript({
+    payload,
+    preambleLines: [
     `$deletePrefixes = [string[]]@()`,
     `if ($null -ne $cfg.deleteWindowPrefixes) { $deletePrefixes = [string[]]@($cfg.deleteWindowPrefixes) }`,
     `$alwaysCollectPatterns = [string[]]@()`,
@@ -1234,8 +1308,8 @@ export function buildHeadlessHwExportDeployScript(options: HeadlessHwExportDeplo
     `    $upsertTaskMemos += [string]$ut.memo`,
     `  }`,
     `}`,
-    ``,
-    `Add-Type -TypeDefinition @'`,
+    ],
+    csharpLines: [
     `using System;`,
     `using System.Collections;`,
     `using System.Collections.Generic;`,
@@ -1406,29 +1480,7 @@ export function buildHeadlessHwExportDeployScript(options: HeadlessHwExportDeplo
     `                outcome.backupPath = backupPath;`,
     `            }`,
     ``,
-    `            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);`,
-    `            AppDomain.CurrentDomain.AssemblyResolve += (s, e) => {`,
-    `                string name = e.Name.Split(',')[0].Trim();`,
-    `                if (!seen.Add(name)) return null;`,
-    `                foreach (var ext in new[] { ".dll", ".exe" }) {`,
-    `                    string p = Path.Combine(installDir, name + ext);`,
-    `                    if (File.Exists(p)) return Assembly.LoadFrom(p);`,
-    `                }`,
-    `                return null;`,
-    `            };`,
-    ``,
-    `            Environment.CurrentDirectory = installDir;`,
-    `            var startupField = typeof(Application).GetField("startupPath", BindingFlags.Static | BindingFlags.NonPublic);`,
-    `            var execField = typeof(Application).GetField("executablePath", BindingFlags.Static | BindingFlags.NonPublic);`,
-    `            if (startupField != null) startupField.SetValue(null, installDir);`,
-    `            if (execField != null) execField.SetValue(null, Path.Combine(installDir, "Scada.Develop.exe"));`,
-    ``,
-    `            var asmCommon = Assembly.LoadFrom(Path.Combine(installDir, "Scada.Common.dll"));`,
-    `            var asmPrj = Assembly.LoadFrom(Path.Combine(installDir, "Scada.Project.dll"));`,
-    `            var asmDev = Assembly.LoadFrom(Path.Combine(installDir, "Scada.Develop.exe"));`,
-    ``,
-    `            var hwCommon = asmCommon.GetType("Scada.Common.HwCommon");`,
-    `            hwCommon.GetMethod("Init", BindingFlags.Public | BindingFlags.Static).Invoke(null, null);`,
+    ...csharpBootstrapProjectLines(true),
     `            var chField = hwCommon.GetField("ChangedName", BindingFlags.Public | BindingFlags.Static);`,
     `            if (chField != null && chField.GetValue(null) == null) {`,
     `                chField.SetValue(null, Activator.CreateInstance(chField.FieldType));`,
@@ -1746,23 +1798,45 @@ export function buildHeadlessHwExportDeployScript(options: HeadlessHwExportDeplo
     `                } catch {}`,
     `            }`,
     `        } finally {`,
-    `            if (loaded != null && prjType != null && !isExactOpeningEntry) {`,
-    `                try { prjType.GetMethod("RemoveFromOpeningProject").Invoke(loaded, new object[] { hwdevPath }); } catch {}`,
-    `            }`,
     `            ClearSqlitePools(installDir);`,
-    `            if (hiddenForm != null) {`,
-    `                try { hiddenForm.Dispose(); } catch {}`,
-    `            }`,
+    ...csharpCleanupProjectLines(true),
     `        }`,
     `        return outcome;`,
     `    }`,
     `}`,
-    `'@ -ReferencedAssemblies System.Windows.Forms, System.Data, System.Xml`,
-    ``,
-    `$res = [HwHeadlessDeployer]::Run($cfg.installDir, $cfg.hwdevPath, $cfg.hwExportPath, $deletePrefixes, $alwaysCollectPatterns, $upsertTaskNames, $upsertTaskScripts, $upsertTaskMemos, [bool]$cfg.replaceExistingVariableGroups, [int]$cfg.startupWindowId, [int]$cfg.winCache, $alwaysCacheWinIds, $tuneDeviceNames, $tuneTimeout, $tuneInitErr, $tuneInterFrame, $tuneHighMs, $tuneTryMs, [bool]$cfg.markUncompiledOnChange, [bool]$cfg.abortIfScadaDevelopRunning, [bool]$cfg.createBackup)`,
-    `Write-Output ("__HW_HEADLESS_RESULT__:" + ($res | ConvertTo-Json -Depth 6 -Compress))`,
-    `if (-not $res.ok) { exit 1 }`,
-  ].join('\n');
+    ],
+    referencedAssemblies: 'System.Windows.Forms, System.Data, System.Xml',
+    invokeLine: `$res = [HwHeadlessDeployer]::Run($cfg.installDir, $cfg.hwdevPath, $cfg.hwExportPath, $deletePrefixes, $alwaysCollectPatterns, $upsertTaskNames, $upsertTaskScripts, $upsertTaskMemos, [bool]$cfg.replaceExistingVariableGroups, [int]$cfg.startupWindowId, [int]$cfg.winCache, $alwaysCacheWinIds, $tuneDeviceNames, $tuneTimeout, $tuneInitErr, $tuneInterFrame, $tuneHighMs, $tuneTryMs, [bool]$cfg.markUncompiledOnChange, [bool]$cfg.abortIfScadaDevelopRunning, [bool]$cfg.createBackup)`,
+    marker: '__HW_HEADLESS_RESULT__:',
+    jsonDepth: 6,
+    exitLine: `if (-not $res.ok) { exit 1 }`,
+  });
+}
+
+function makeDeployFailure(
+  options: HeadlessHwExportDeployOptions,
+  installDir: string,
+  error: string
+): HeadlessHwExportDeployResult {
+  return {
+    ok: false,
+    projectName: '',
+    hwdevPath: options.hwdevPath,
+    hwExportPath: options.hwExportPath,
+    installDir,
+    backupPath: null,
+    deletedWindows: [],
+    importedWindows: [],
+    allUserWindows: [],
+    importedVariableGroups: [],
+    importedTasks: [],
+    upsertedTasks: [],
+    alwaysCollectUpdated: [],
+    startupWindowId: null,
+    importedEventsCount: 0,
+    activeGuiWarning: null,
+    error,
+  };
 }
 
 export async function deployHwExportHeadless(
@@ -1770,146 +1844,68 @@ export async function deployHwExportHeadless(
 ): Promise<HeadlessHwExportDeployResult> {
   const check = canRunHeadlessDotNetDeploy(options.installDir);
   if (!check.available) {
-    return {
-      ok: false,
-      projectName: '',
-      hwdevPath: options.hwdevPath,
-      hwExportPath: options.hwExportPath,
-      installDir: check.installDir,
-      backupPath: null,
-      deletedWindows: [],
-      importedWindows: [],
-      allUserWindows: [],
-      importedVariableGroups: [],
-      importedTasks: [],
-      upsertedTasks: [],
-      alwaysCollectUpdated: [],
-      startupWindowId: null,
-      importedEventsCount: 0,
-      activeGuiWarning: null,
-      error: check.reason ?? 'HEADLESS_DOTNET_UNAVAILABLE',
-    };
+    return makeDeployFailure(options, check.installDir, check.reason ?? 'HEADLESS_DOTNET_UNAVAILABLE');
   }
 
   const psScript = buildHeadlessHwExportDeployScript({
     ...options,
     installDir: check.installDir,
   });
-  const tmpPs1Path = path.join(
-    os.tmpdir(),
-    `haiwell_headless_deploy_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.ps1`
+  const run = await runSysWow64PsMarkerScript(
+    'haiwell_headless_deploy',
+    check.powershell32Path,
+    psScript,
+    '__HW_HEADLESS_RESULT__:',
+    options.timeoutMs ?? 45_000,
+    8 * 1024 * 1024,
+    'Unknown headless deployment failure'
   );
-
-  const parseMarker = (text: string): HeadlessHwExportDeployResult | null => {
-    const marker = '__HW_HEADLESS_RESULT__:';
-    const idx = text.lastIndexOf(marker);
-    if (idx < 0) return null;
-    const line = text.slice(idx + marker.length).split(/\r?\n/)[0]?.trim();
-    if (!line) return null;
-    try {
-      const parsed = JSON.parse(line) as Partial<HeadlessHwExportDeployResult>;
-      return {
-        ok: Boolean(parsed.ok),
-        projectName: String(parsed.projectName ?? ''),
-        hwdevPath: String(parsed.hwdevPath ?? options.hwdevPath),
-        hwExportPath: String(parsed.hwExportPath ?? options.hwExportPath),
-        installDir: String(parsed.installDir ?? check.installDir),
-        backupPath: parsed.backupPath ? String(parsed.backupPath) : null,
-        deletedWindows: Array.isArray(parsed.deletedWindows) ? parsed.deletedWindows.map(String) : [],
-        importedWindows: Array.isArray(parsed.importedWindows)
-          ? parsed.importedWindows.map((w) => ({
-              id: Number(w.id),
-              windowId: Number(w.windowId),
-              name: String(w.name ?? ''),
-              docBytes: Number(w.docBytes ?? 0),
-            }))
-          : [],
-        allUserWindows: Array.isArray(parsed.allUserWindows)
-          ? parsed.allUserWindows.map((w) => ({
-              id: Number(w.id),
-              windowId: Number(w.windowId),
-              name: String(w.name ?? ''),
-            }))
-          : [],
-        importedVariableGroups: Array.isArray(parsed.importedVariableGroups)
-          ? parsed.importedVariableGroups.map(String)
-          : [],
-        importedTasks: Array.isArray(parsed.importedTasks) ? parsed.importedTasks.map(String) : [],
-        upsertedTasks: Array.isArray(parsed.upsertedTasks) ? parsed.upsertedTasks.map(String) : [],
-        alwaysCollectUpdated: Array.isArray(parsed.alwaysCollectUpdated) ? parsed.alwaysCollectUpdated.map(String) : [],
-        deviceCommTuned: Array.isArray(parsed.deviceCommTuned) ? parsed.deviceCommTuned.map(String) : [],
-        alwaysCacheUpdated: Array.isArray(parsed.alwaysCacheUpdated) ? parsed.alwaysCacheUpdated.map(Number) : [],
-        winCacheUpdated: parsed.winCacheUpdated === undefined ? null : parsed.winCacheUpdated === null ? null : Boolean(parsed.winCacheUpdated),
-        markedUncompiled: Boolean(parsed.markedUncompiled),
-        startupWindowId: typeof parsed.startupWindowId === 'number' && parsed.startupWindowId > 0 ? parsed.startupWindowId : null,
-        importedEventsCount: Number(parsed.importedEventsCount ?? 0),
-        activeGuiWarning: parsed.activeGuiWarning ? String(parsed.activeGuiWarning) : null,
-        error: parsed.error ? String(parsed.error) : null,
-      };
-    } catch {
-      return null;
-    }
-  };
-
-  try {
-    fs.writeFileSync(tmpPs1Path, psScript, 'utf8');
-    const { stdout } = await execFileAsync(
-      check.powershell32Path,
-      ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', tmpPs1Path],
-      { timeout: options.timeoutMs ?? 45_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }
-    );
-    const parsed = parseMarker(stdout);
-    if (parsed) return parsed;
+  if (run.parsed) {
+    const parsed = run.parsed as Partial<HeadlessHwExportDeployResult>;
     return {
-      ok: false,
-      projectName: '',
-      hwdevPath: options.hwdevPath,
-      hwExportPath: options.hwExportPath,
-      installDir: check.installDir,
-      backupPath: null,
-      deletedWindows: [],
-      importedWindows: [],
-      allUserWindows: [],
-      importedVariableGroups: [],
-      importedTasks: [],
-      upsertedTasks: [],
-      alwaysCollectUpdated: [],
-      startupWindowId: null,
-      importedEventsCount: 0,
-      activeGuiWarning: null,
-      error: `HEADLESS_OUTPUT_PARSE_ERROR: ${stdout.trim().slice(0, 400)}`,
+      ok: Boolean(parsed.ok),
+      projectName: String(parsed.projectName ?? ''),
+      hwdevPath: String(parsed.hwdevPath ?? options.hwdevPath),
+      hwExportPath: String(parsed.hwExportPath ?? options.hwExportPath),
+      installDir: String(parsed.installDir ?? check.installDir),
+      backupPath: parsed.backupPath ? String(parsed.backupPath) : null,
+      deletedWindows: Array.isArray(parsed.deletedWindows) ? parsed.deletedWindows.map(String) : [],
+      importedWindows: Array.isArray(parsed.importedWindows)
+        ? parsed.importedWindows.map((w) => ({
+            id: Number(w.id),
+            windowId: Number(w.windowId),
+            name: String(w.name ?? ''),
+            docBytes: Number(w.docBytes ?? 0),
+          }))
+        : [],
+      allUserWindows: Array.isArray(parsed.allUserWindows)
+        ? parsed.allUserWindows.map((w) => ({
+            id: Number(w.id),
+            windowId: Number(w.windowId),
+            name: String(w.name ?? ''),
+          }))
+        : [],
+      importedVariableGroups: Array.isArray(parsed.importedVariableGroups)
+        ? parsed.importedVariableGroups.map(String)
+        : [],
+      importedTasks: Array.isArray(parsed.importedTasks) ? parsed.importedTasks.map(String) : [],
+      upsertedTasks: Array.isArray(parsed.upsertedTasks) ? parsed.upsertedTasks.map(String) : [],
+      alwaysCollectUpdated: Array.isArray(parsed.alwaysCollectUpdated) ? parsed.alwaysCollectUpdated.map(String) : [],
+      deviceCommTuned: Array.isArray(parsed.deviceCommTuned) ? parsed.deviceCommTuned.map(String) : [],
+      alwaysCacheUpdated: Array.isArray(parsed.alwaysCacheUpdated) ? parsed.alwaysCacheUpdated.map(Number) : [],
+      winCacheUpdated: parsed.winCacheUpdated === undefined ? null : parsed.winCacheUpdated === null ? null : Boolean(parsed.winCacheUpdated),
+      markedUncompiled: Boolean(parsed.markedUncompiled),
+      startupWindowId: typeof parsed.startupWindowId === 'number' && parsed.startupWindowId > 0 ? parsed.startupWindowId : null,
+      importedEventsCount: Number(parsed.importedEventsCount ?? 0),
+      activeGuiWarning: parsed.activeGuiWarning ? String(parsed.activeGuiWarning) : null,
+      error: parsed.error ? String(parsed.error) : null,
     };
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
-    const parsed = parseMarker(e.stdout ?? '');
-    if (parsed) return parsed;
-    const detail = (e.stderr || e.stdout || e.message || 'Unknown headless deployment failure').trim();
-    return {
-      ok: false,
-      projectName: '',
-      hwdevPath: options.hwdevPath,
-      hwExportPath: options.hwExportPath,
-      installDir: check.installDir,
-      backupPath: null,
-      deletedWindows: [],
-      importedWindows: [],
-      allUserWindows: [],
-      importedVariableGroups: [],
-      importedTasks: [],
-      upsertedTasks: [],
-      alwaysCollectUpdated: [],
-      startupWindowId: null,
-      importedEventsCount: 0,
-      activeGuiWarning: null,
-      error: detail,
-    };
-  } finally {
-    try {
-      fs.rmSync(tmpPs1Path, { force: true });
-    } catch {
-      // ignore temp script cleanup failure
-    }
   }
+  return makeDeployFailure(
+    options,
+    check.installDir,
+    run.threw ? (run.error ?? 'Unknown headless deployment failure') : `HEADLESS_OUTPUT_PARSE_ERROR: ${run.stdout.trim().slice(0, 400)}`
+  );
 }
 
 export interface DeployHwExportOptions {
@@ -1940,35 +1936,41 @@ export async function deployHwExportToDesktop(options: DeployHwExportOptions) {
   const inboxDir = options.inboxDir ?? path.join(options.outputDir, 'inbox');
   const deployMode = options.deployMode ?? 'auto';
   const headlessCheck = canRunHeadlessDotNetDeploy(options.installDir);
-  const headlessScript = buildHeadlessHwExportDeployScript({
-    hwdevPath: options.hwdevPath,
-    hwExportPath,
-    installDir: options.installDir,
-    deleteWindowPrefixes: options.deleteWindowPrefixes,
-    enableAlwaysCollectFullNames: options.enableAlwaysCollectFullNames,
-    upsertTasks: options.upsertTasks,
-    replaceExistingVariableGroups: options.replaceExistingVariableGroups,
-    startupWindowId: options.startupWindowId,
-    winCache: options.winCache,
-    alwaysCacheWindowIds: options.alwaysCacheWindowIds,
-    deviceCommTuning: options.deviceCommTuning,
-    markUncompiledOnChange: options.markUncompiledOnChange,
-    abortIfScadaDevelopRunning: options.abortIfScadaDevelopRunning,
-    createBackup: options.createBackup,
-  });
-  const deployScript = buildHwExportImportScript({
-    hwdevPath: options.hwdevPath,
-    hwExportPath,
-    deleteWindowPrefixes: options.deleteWindowPrefixes,
-    haiwellExePath: path.join(headlessCheck.installDir, 'Scada.Develop.exe'),
-  });
-  const watcherScript = buildAutoSyncWatcherScript({
-    inboxDir,
-    defaultHwdevPath: options.hwdevPath,
-    haiwellExePath: path.join(headlessCheck.installDir, 'Scada.Develop.exe'),
-  });
+  const makeLegacyScripts = () => {
+    const haiwellExePath = path.join(headlessCheck.installDir, 'Scada.Develop.exe');
+    return {
+      deployScript: buildHwExportImportScript({
+        hwdevPath: options.hwdevPath,
+        hwExportPath,
+        deleteWindowPrefixes: options.deleteWindowPrefixes,
+        haiwellExePath,
+      }),
+      watcherScript: buildAutoSyncWatcherScript({
+        inboxDir,
+        defaultHwdevPath: options.hwdevPath,
+        haiwellExePath,
+      }),
+    };
+  };
 
   if (options.dryRun || process.platform !== 'win32') {
+    const headlessScript = buildHeadlessHwExportDeployScript({
+      hwdevPath: options.hwdevPath,
+      hwExportPath,
+      installDir: options.installDir,
+      deleteWindowPrefixes: options.deleteWindowPrefixes,
+      enableAlwaysCollectFullNames: options.enableAlwaysCollectFullNames,
+      upsertTasks: options.upsertTasks,
+      replaceExistingVariableGroups: options.replaceExistingVariableGroups,
+      startupWindowId: options.startupWindowId,
+      winCache: options.winCache,
+      alwaysCacheWindowIds: options.alwaysCacheWindowIds,
+      deviceCommTuning: options.deviceCommTuning,
+      markUncompiledOnChange: options.markUncompiledOnChange,
+      abortIfScadaDevelopRunning: options.abortIfScadaDevelopRunning,
+      createBackup: options.createBackup,
+    });
+    const { deployScript, watcherScript } = makeLegacyScripts();
     return {
       deployed: false,
       mode: 'DRY_RUN' as const,
@@ -2123,6 +2125,7 @@ export async function deployHwExportToDesktop(options: DeployHwExportOptions) {
     };
   }
 
+  const { deployScript, watcherScript } = makeLegacyScripts();
   const pyPath = path.join(options.outputDir, 'deploy_to_haiwell.py');
   const batPath = path.join(options.outputDir, 'Deploy_To_Haiwell.bat');
   fs.writeFileSync(pyPath, deployScript, 'utf8');
@@ -2160,20 +2163,9 @@ export interface HeadlessHwdevInspectOptions {
  */
 export function buildHeadlessHwdevInspectScript(options: HeadlessHwdevInspectOptions): string {
   const info = inspectHaiwellDesktopInstallation(options.installDir);
-  const payloadB64 = Buffer.from(
-    JSON.stringify({
-      installDir: info.installDir,
-      hwdevPath: options.hwdevPath,
-    }),
-    'utf8'
-  ).toString('base64');
-
-  return [
-    `$ErrorActionPreference = 'Stop'`,
-    `$cfgJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${payloadB64}'))`,
-    `$cfg = $cfgJson | ConvertFrom-Json`,
-    ``,
-    `Add-Type -TypeDefinition @'`,
+  return buildHeadlessDotNetPsScript({
+    payload: { installDir: info.installDir, hwdevPath: options.hwdevPath },
+    csharpLines: [
     `using System;`,
     `using System.Collections;`,
     `using System.Collections.Generic;`,
@@ -2248,25 +2240,7 @@ export function buildHeadlessHwdevInspectScript(options: HeadlessHwdevInspectOpt
     `        if (!File.Exists(hwdevPath)) { res.error = "HWDEV_NOT_FOUND: " + hwdevPath; return res; }`,
     `        object loaded = null; Type prjType = null; Form hiddenForm = null;`,
     `        try {`,
-    `            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);`,
-    `            AppDomain.CurrentDomain.AssemblyResolve += (s, e) => {`,
-    `                string name = e.Name.Split(',')[0].Trim();`,
-    `                if (!seen.Add(name)) return null;`,
-    `                foreach (var ext in new[] { ".dll", ".exe" }) {`,
-    `                    string p = Path.Combine(installDir, name + ext);`,
-    `                    if (File.Exists(p)) return Assembly.LoadFrom(p);`,
-    `                }`,
-    `                return null;`,
-    `            };`,
-    `            Environment.CurrentDirectory = installDir;`,
-    `            var startupField = typeof(Application).GetField("startupPath", BindingFlags.Static | BindingFlags.NonPublic);`,
-    `            var execField = typeof(Application).GetField("executablePath", BindingFlags.Static | BindingFlags.NonPublic);`,
-    `            if (startupField != null) startupField.SetValue(null, installDir);`,
-    `            if (execField != null) execField.SetValue(null, Path.Combine(installDir, "Scada.Develop.exe"));`,
-    `            var asmCommon = Assembly.LoadFrom(Path.Combine(installDir, "Scada.Common.dll"));`,
-    `            var asmPrj = Assembly.LoadFrom(Path.Combine(installDir, "Scada.Project.dll"));`,
-    `            var hwCommon = asmCommon.GetType("Scada.Common.HwCommon");`,
-    `            hwCommon.GetMethod("Init", BindingFlags.Public | BindingFlags.Static).Invoke(null, null);`,
+    ...csharpBootstrapProjectLines(false),
     `            prjType = asmPrj.GetType("Scada.Project.Project");`,
     `            var prj = Activator.CreateInstance(prjType);`,
     `            hiddenForm = new Form();`,
@@ -2425,20 +2399,18 @@ export function buildHeadlessHwdevInspectScript(options: HeadlessHwdevInspectOpt
     `            res.ok = false;`,
     `            res.error = root.GetType().Name + ": " + root.Message;`,
     `        } finally {`,
-    `            if (loaded != null && prjType != null) {`,
-    `                try { prjType.GetMethod("RemoveFromOpeningProject").Invoke(loaded, new object[] { hwdevPath }); } catch {}`,
-    `            }`,
-    `            if (hiddenForm != null) { try { hiddenForm.Dispose(); } catch {} }`,
+    ...csharpCleanupProjectLines(false),
     `        }`,
     `        return res;`,
     `    }`,
     `}`,
-    `'@ -ReferencedAssemblies System.Windows.Forms, System.Data, System.Xml`,
-    ``,
-    `$res = [HwHeadlessInspector]::Run($cfg.installDir, $cfg.hwdevPath)`,
-    `Write-Output ("__HW_INSPECT_RESULT__:" + ($res | ConvertTo-Json -Depth 7 -Compress))`,
-    `if (-not $res.ok) { exit 1 }`,
-  ].join('\n');
+    ],
+    referencedAssemblies: 'System.Windows.Forms, System.Data, System.Xml',
+    invokeLine: `$res = [HwHeadlessInspector]::Run($cfg.installDir, $cfg.hwdevPath)`,
+    marker: '__HW_INSPECT_RESULT__:',
+    jsonDepth: 7,
+    exitLine: `if (-not $res.ok) { exit 1 }`,
+  });
 }
 
 export async function inspectHwdevHeadless(options: HeadlessHwdevInspectOptions): Promise<{
@@ -2463,59 +2435,30 @@ export async function inspectHwdevHeadless(options: HeadlessHwdevInspectOptions)
     };
   }
 
-  const tmpPs1Path = path.join(
-    os.tmpdir(),
-    `haiwell_hwdev_inspect_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.ps1`
+  const run = await runSysWow64PsMarkerScript(
+    'haiwell_hwdev_inspect',
+    check.powershell32Path,
+    script,
+    '__HW_INSPECT_RESULT__:',
+    options.timeoutMs ?? 45_000,
+    12 * 1024 * 1024,
+    'Unknown headless inspect failure'
   );
-
-  const parseInspectMarker = (text: string): Record<string, unknown> | null => {
-    const marker = '__HW_INSPECT_RESULT__:';
-    const idx = text.lastIndexOf(marker);
-    if (idx < 0) return null;
-    const line = text.slice(idx + marker.length).split(/\r?\n/)[0]?.trim();
-    if (!line) return null;
-    try {
-      return JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      return null;
-    }
-  };
-
-  try {
-    fs.writeFileSync(tmpPs1Path, script, 'utf8');
-    const { stdout } = await execFileAsync(
-      check.powershell32Path,
-      ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', tmpPs1Path],
-      { timeout: options.timeoutMs ?? 45_000, windowsHide: true, maxBuffer: 12 * 1024 * 1024 }
-    );
-    const parsed = parseInspectMarker(stdout);
-    if (parsed && parsed.ok === true) {
-      return { ok: true, mode: 'HEADLESS_DOTNET_INSPECT', snapshot: parsed, script };
-    }
-    return {
-      ok: false,
-      mode: 'HEADLESS_DOTNET_INSPECT',
-      snapshot: parsed ?? undefined,
-      script,
-      error: String(parsed?.error ?? `HEADLESS_INSPECT_PARSE_ERROR: ${stdout.trim().slice(0, 300)}`),
-    };
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
-    const parsed = parseInspectMarker(e.stdout ?? '');
-    return {
-      ok: false,
-      mode: 'HEADLESS_DOTNET_INSPECT',
-      snapshot: parsed ?? undefined,
-      script,
-      error: String(parsed?.error ?? e.stderr ?? e.message ?? 'Unknown headless inspect failure'),
-    };
-  } finally {
-    try {
-      fs.rmSync(tmpPs1Path, { force: true });
-    } catch {
-      // ignore temp cleanup failure
-    }
+  if (run.parsed && run.parsed.ok === true) {
+    return { ok: true, mode: 'HEADLESS_DOTNET_INSPECT', snapshot: run.parsed, script };
   }
+  return {
+    ok: false,
+    mode: 'HEADLESS_DOTNET_INSPECT',
+    snapshot: run.parsed ?? undefined,
+    script,
+    error: String(
+      run.parsed?.error ??
+        (run.threw
+          ? (run.error ?? 'Unknown headless inspect failure')
+          : `HEADLESS_INSPECT_PARSE_ERROR: ${run.stdout.trim().slice(0, 300)}`)
+    ),
+  };
 }
 
 // ============================================================================
@@ -2576,22 +2519,14 @@ export function buildHeadlessHwrunCompileScript(options: HeadlessHwrunCompileOpt
     options.outputHwrunPath?.trim() ||
     options.hwdevPath.replace(/\.hwdev$/i, '') + '.hwrun';
 
-  const payloadB64 = Buffer.from(
-    JSON.stringify({
+  return buildHeadlessDotNetPsScript({
+    payload: {
       installDir: info.installDir,
       hwdevPath: options.hwdevPath,
       outputHwrunPath: outPath,
       captureRealRenderDir: options.captureRealRenderDir ?? '',
-    }),
-    'utf8'
-  ).toString('base64');
-
-  return [
-    `$ErrorActionPreference = 'Stop'`,
-    `$cfgJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${payloadB64}'))`,
-    `$cfg = $cfgJson | ConvertFrom-Json`,
-    ``,
-    `Add-Type -TypeDefinition @'`,
+    },
+    csharpLines: [
     `using System;`,
     `using System.Collections.Generic;`,
     `using System.IO;`,
@@ -2632,25 +2567,7 @@ export function buildHeadlessHwrunCompileScript(options: HeadlessHwrunCompileOpt
     `        if (!File.Exists(hwdevPath)) { res.error = "HWDEV_NOT_FOUND: " + hwdevPath; return res; }`,
     `        object loaded = null; Type prjType = null; Form hiddenForm = null;`,
     `        try {`,
-    `            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);`,
-    `            AppDomain.CurrentDomain.AssemblyResolve += (s, e) => {`,
-    `                string name = e.Name.Split(',')[0].Trim();`,
-    `                if (!seen.Add(name)) return null;`,
-    `                foreach (var ext in new[] { ".dll", ".exe" }) {`,
-    `                    string p = Path.Combine(installDir, name + ext);`,
-    `                    if (File.Exists(p)) return Assembly.LoadFrom(p);`,
-    `                }`,
-    `                return null;`,
-    `            };`,
-    `            Environment.CurrentDirectory = installDir;`,
-    `            var startupField = typeof(Application).GetField("startupPath", BindingFlags.Static | BindingFlags.NonPublic);`,
-    `            var execField = typeof(Application).GetField("executablePath", BindingFlags.Static | BindingFlags.NonPublic);`,
-    `            if (startupField != null) startupField.SetValue(null, installDir);`,
-    `            if (execField != null) execField.SetValue(null, Path.Combine(installDir, "Scada.Develop.exe"));`,
-    `            var asmCommon = Assembly.LoadFrom(Path.Combine(installDir, "Scada.Common.dll"));`,
-    `            var asmPrj = Assembly.LoadFrom(Path.Combine(installDir, "Scada.Project.dll"));`,
-    `            var asmDev = Assembly.LoadFrom(Path.Combine(installDir, "Scada.Develop.exe"));`,
-    `            asmCommon.GetType("Scada.Common.HwCommon").GetMethod("Init", BindingFlags.Public | BindingFlags.Static).Invoke(null, null);`,
+    ...csharpBootstrapProjectLines(true),
     `            prjType = asmPrj.GetType("Scada.Project.Project");`,
     `            var prj = Activator.CreateInstance(prjType);`,
     `            hiddenForm = new Form();`,
@@ -2713,20 +2630,18 @@ export function buildHeadlessHwrunCompileScript(options: HeadlessHwrunCompileOpt
     `            res.error = root.GetType().Name + ": " + root.Message;`,
     `            res.rawLogs.Add("[HaiwellCompiler] ERROR: " + res.error);`,
     `        } finally {`,
-    `            if (loaded != null && prjType != null) {`,
-    `                try { prjType.GetMethod("RemoveFromOpeningProject").Invoke(loaded, new object[] { hwdevPath }); } catch {}`,
-    `            }`,
-    `            if (hiddenForm != null) { try { hiddenForm.Dispose(); } catch {} }`,
+    ...csharpCleanupProjectLines(false),
     `        }`,
     `        return res;`,
     `    }`,
     `}`,
-    `'@ -ReferencedAssemblies System.Windows.Forms`,
-    ``,
-    `$res = [HwHeadlessCompiler]::Run($cfg.installDir, $cfg.hwdevPath, $cfg.outputHwrunPath)`,
-    `Write-Output ("__HW_COMPILE_RESULT__:" + ($res | ConvertTo-Json -Depth 6 -Compress))`,
-    `if (-not $res.ok -and $res.mode -eq "COMPILE_FAILED") { exit 1 }`,
-  ].join('\n');
+    ],
+    referencedAssemblies: 'System.Windows.Forms',
+    invokeLine: `$res = [HwHeadlessCompiler]::Run($cfg.installDir, $cfg.hwdevPath, $cfg.outputHwrunPath)`,
+    marker: '__HW_COMPILE_RESULT__:',
+    jsonDepth: 6,
+    exitLine: `if (-not $res.ok -and $res.mode -eq "COMPILE_FAILED") { exit 1 }`,
+  });
 }
 
 export async function compileHwdevToHwrunHeadless(
@@ -2768,33 +2683,22 @@ export async function compileHwdevToHwrunHeadless(
     };
   }
 
-  const tmpPs1Path = path.join(
-    os.tmpdir(),
-    `haiwell_hwrun_compile_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.ps1`
+  const run = await runSysWow64PsMarkerScript(
+    'haiwell_hwrun_compile',
+    check.powershell32Path,
+    script,
+    '__HW_COMPILE_RESULT__:',
+    options.timeoutMs ?? 60_000,
+    8 * 1024 * 1024,
+    'Unknown headless compile failure'
   );
-
-  const parseCompileMarker = (text: string): Record<string, unknown> | null => {
-    const marker = '__HW_COMPILE_RESULT__:';
-    const idx = text.lastIndexOf(marker);
-    if (idx < 0) return null;
-    const line = text.slice(idx + marker.length).split(/\r?\n/)[0]?.trim();
-    if (!line) return null;
-    try {
-      return JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      return null;
-    }
-  };
-
-  try {
-    fs.writeFileSync(tmpPs1Path, script, 'utf8');
-    const { stdout } = await execFileAsync(
-      check.powershell32Path,
-      ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', tmpPs1Path],
-      { timeout: options.timeoutMs ?? 60_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }
-    );
-    const parsed = parseCompileMarker(stdout);
-    const rawLogs = Array.isArray(parsed?.rawLogs) ? parsed!.rawLogs.map(String) : [];
+  const parsed = run.parsed;
+  const rawLogs = Array.isArray(parsed?.rawLogs)
+    ? parsed.rawLogs.map(String)
+    : run.threw
+      ? [run.error ?? 'Unknown headless compile failure']
+      : [];
+  if (!run.threw) {
     return {
       ok: Boolean(parsed?.ok),
       mode: (parsed?.mode as HeadlessHwrunCompileResult['mode']) ?? 'FALLBACK_GUI_COMPILE_REQUIRED',
@@ -2805,44 +2709,31 @@ export async function compileHwdevToHwrunHeadless(
       hwrunSha256: parsed?.hwrunSha256 ? String(parsed.hwrunSha256) : null,
       invokedMethod: parsed?.invokedMethod ? String(parsed.invokedMethod) : null,
       discoveredCompileMethods: Array.isArray(parsed?.discoveredCompileMethods)
-        ? parsed!.discoveredCompileMethods.map(String)
+        ? parsed.discoveredCompileMethods.map(String)
         : [],
       diagnostics: parseHaiwellCompilerDiagnostics(rawLogs),
       capturedScreenshots: Array.isArray(parsed?.capturedScreenshots)
-        ? parsed!.capturedScreenshots.map(String)
+        ? parsed.capturedScreenshots.map(String)
         : [],
       script,
       error: parsed?.error ? String(parsed.error) : null,
     };
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
-    const parsed = parseCompileMarker(e.stdout ?? '');
-    const rawLogs = Array.isArray(parsed?.rawLogs)
-      ? parsed!.rawLogs.map(String)
-      : [String(e.stderr || e.message || 'Unknown headless compile failure')];
-    return {
-      ok: false,
-      mode: 'COMPILE_FAILED',
-      hwdevPath: options.hwdevPath,
-      outputHwrunPath,
-      hwrunExists: false,
-      hwrunBytes: 0,
-      hwrunSha256: null,
-      invokedMethod: parsed?.invokedMethod ? String(parsed.invokedMethod) : null,
-      discoveredCompileMethods: Array.isArray(parsed?.discoveredCompileMethods)
-        ? parsed!.discoveredCompileMethods.map(String)
-        : [],
-      diagnostics: parseHaiwellCompilerDiagnostics(rawLogs),
-      capturedScreenshots: [],
-      script,
-      error: String(parsed?.error ?? e.stderr ?? e.message ?? 'Unknown headless compile failure'),
-    };
-  } finally {
-    try {
-      fs.rmSync(tmpPs1Path, { force: true });
-    } catch {
-      // ignore temp cleanup failure
-    }
   }
+  return {
+    ok: false,
+    mode: 'COMPILE_FAILED',
+    hwdevPath: options.hwdevPath,
+    outputHwrunPath,
+    hwrunExists: false,
+    hwrunBytes: 0,
+    hwrunSha256: null,
+    invokedMethod: parsed?.invokedMethod ? String(parsed.invokedMethod) : null,
+    discoveredCompileMethods: Array.isArray(parsed?.discoveredCompileMethods)
+      ? parsed.discoveredCompileMethods.map(String)
+      : [],
+    diagnostics: parseHaiwellCompilerDiagnostics(rawLogs),
+    capturedScreenshots: [],
+    script,
+    error: String(parsed?.error ?? run.error ?? 'Unknown headless compile failure'),
+  };
 }
-

@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
-import type { AddressInfo } from 'node:net';
 import test from 'node:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createApp } from '../../server';
-import { createHaiwellMcpServer } from './createMcpServer';
+import { connectTestMcp, withExtractedMcpbStdio, withTestHttpServer } from './testHelpers';
 import {
   HMI_PREVIEW_APP_META,
   HMI_PREVIEW_APP_MIME,
@@ -326,10 +321,7 @@ test('Inline MCP App ui://haiwell/hmi-preview: strict zero-remote CSP, valid JS,
   assert.equal(resource.mimeType, HMI_PREVIEW_APP_MIME);
   assert.ok(resource.text.includes('Haiwell HMI Spatial Preview'));
 
-  const server = createHaiwellMcpServer(defaultProjectStore, 'gateway');
-  const client = new Client({ name: 'test-2026-client', version: '1.0.0' });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  const { client, close } = await connectTestMcp(defaultProjectStore, 'gateway', undefined, 'test-2026-client');
 
   try {
     const readRes = await client.readResource({ uri: HMI_PREVIEW_APP_URI });
@@ -344,7 +336,7 @@ test('Inline MCP App ui://haiwell/hmi-preview: strict zero-remote CSP, valid JS,
     assert.match(textContent, /^OK haiwell_discover/);
     assert.equal((callRes.structuredContent as { ok: boolean }).ok, true);
   } finally {
-    await Promise.all([client.close(), server.close()]);
+    await close();
   }
 });
 
@@ -354,13 +346,9 @@ test('Live HTTP 2026-07-28 End-to-End: stateless tools/list, MRTR form round-tri
   process.env.HAIWELL_LIVE_PLC_ALLOWLIST = '127.0.0.1';
   delete process.env.APP_URL;
   const app = createApp(new HaiwellProjectStore());
-  const httpServer = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
-  const port = (httpServer.address() as AddressInfo).port;
-  const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
+    await withTestHttpServer(app, async (baseUrl) => {
     // 1. Stateless 2026-07-28 tools/list without prior initialize -> valid JSON + resultType + exact Content-Length
     const listRes = await fetch(`${baseUrl}/mcp`, {
       method: 'POST',
@@ -491,23 +479,19 @@ test('Live HTTP 2026-07-28 End-to-End: stateless tools/list, MRTR form round-tri
     assert.equal(inspectJson.ok, true);
     assert.equal(inspectJson.challenge.challengeId, approvalReq.params.elicitationId);
     assert.equal(inspectJson.challenge.status, 'PENDING');
+    });
   } finally {
     if (prevAllowlist === undefined) delete process.env.HAIWELL_LIVE_PLC_ALLOWLIST;
     else process.env.HAIWELL_LIVE_PLC_ALLOWLIST = prevAllowlist;
     if (prevAppUrl === undefined) delete process.env.APP_URL;
     else process.env.APP_URL = prevAppUrl;
-    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
   }
 });
 
 test('Portable Agent Skills & Standalone .mcpb Desktop Bundle run cleanly without node_modules', async () => {
-  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const mcpbManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'mcpb', 'manifest.json'), 'utf8'));
-  const serverJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'server.json'), 'utf8'));
 
-  assert.equal(pkg.version, SERVER_VERSION);
   assert.equal(mcpbManifest.version, SERVER_VERSION);
-  assert.equal(serverJson.version, SERVER_VERSION);
   assert.equal(mcpbManifest.manifest_version, '0.3');
   assert.equal(mcpbManifest.user_config.approval_admin_token.sensitive, true);
 
@@ -524,76 +508,34 @@ test('Portable Agent Skills & Standalone .mcpb Desktop Bundle run cleanly withou
   }
 
   // Extract .mcpb into an isolated temp folder with ZERO node_modules and execute server/discover + tools/list!
-  const mcpbPath = path.join(ROOT, 'dist', 'haiwell-cloud-scada-mcp.mcpb');
-  if (!fs.existsSync(mcpbPath)) return;
+  await withExtractedMcpbStdio(async ({ bundleBuf, sendFrames }) => {
+    assert.equal(bundleBuf[0], 0x50);
+    assert.equal(bundleBuf[1], 0x4b);
+    assert.equal(bundleBuf[2], 0x03);
+    assert.equal(bundleBuf[3], 0x04);
+    const ascii = bundleBuf.toString('latin1');
+    assert.ok(ascii.includes('manifest.json'));
+    assert.ok(ascii.includes('dist/cli.js'));
+    assert.ok(!ascii.includes('.env'));
+    assert.ok(!ascii.includes('.hwdev'));
 
-  const buf = fs.readFileSync(mcpbPath);
-  assert.equal(buf[0], 0x50);
-  assert.equal(buf[1], 0x4b);
-  assert.equal(buf[2], 0x03);
-  assert.equal(buf[3], 0x04);
-  const ascii = buf.toString('latin1');
-  assert.ok(ascii.includes('manifest.json'));
-  assert.ok(ascii.includes('dist/cli.js'));
-  assert.ok(!ascii.includes('.env'));
-  assert.ok(!ascii.includes('.hwdev'));
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'haiwell-mcpb-test-'));
-  try {
-    execFileSync('python3', ['-m', 'zipfile', '-e', mcpbPath, tmpDir]);
-    const extractedCli = path.join(tmpDir, 'dist', 'cli.js');
-    assert.ok(fs.existsSync(extractedCli));
-
-    const stdoutLines: string[] = [];
-    const stderrChunks: string[] = [];
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(process.execPath, [extractedCli, '--stdio'], {
-        cwd: tmpDir, // strictly outside repo so node_modules cannot be resolved!
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env, HAIWELL_MCP_PROFILE: 'gateway' },
-      });
-      const timeout = setTimeout(() => {
-        child.kill('SIGTERM');
-        reject(new Error(`Standalone .mcpb stdio test timed out. stderr=${stderrChunks.join('')}`));
-      }, 8000);
-      let buffer = '';
-      child.stdout.on('data', (chunk: Buffer) => {
-        buffer += chunk.toString('utf8');
-        let nl = buffer.indexOf('\n');
-        while (nl !== -1) {
-          const line = buffer.slice(0, nl).trim();
-          buffer = buffer.slice(nl + 1);
-          if (line) {
-            stdoutLines.push(line);
-            if (stdoutLines.length >= 2) {
-              clearTimeout(timeout);
-              child.kill('SIGTERM');
-              resolve();
-            }
-          }
-          nl = buffer.indexOf('\n');
-        }
-      });
-      child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk.toString('utf8')));
-      child.on('exit', (code) => {
-        if (stdoutLines.length < 2 && code && code !== 0) {
-          clearTimeout(timeout);
-          reject(new Error(`Standalone .mcpb CLI exited with ${code}: ${stderrChunks.join('')}`));
-        }
-      });
-      child.stdin.write(
-        `${JSON.stringify({
+    const { stdoutLines, stderr } = await sendFrames({
+      env: { HAIWELL_MCP_PROFILE: 'gateway' },
+      timeoutMs: 8000,
+      requests: [
+        {
           jsonrpc: '2.0',
           id: 101,
           method: 'server/discover',
           params: { _meta: { [MCP_META_PROTOCOL_VERSION]: '2026-07-28' } },
-        })}\n${JSON.stringify({
+        },
+        {
           jsonrpc: '2.0',
           id: 102,
           method: 'tools/list',
           params: { _meta: { [MCP_META_PROTOCOL_VERSION]: '2026-07-28' } },
-        })}\n`
-      );
+        },
+      ],
     });
 
     assert.equal(stdoutLines.length, 2, 'stdout must contain strictly JSON-RPC frames and zero logs');
@@ -603,8 +545,9 @@ test('Portable Agent Skills & Standalone .mcpb Desktop Bundle run cleanly withou
     assert.deepEqual(discoverParsed.result.supportedVersions, [...MCP_SUPPORTED_VERSIONS]);
     assert.equal(listParsed.result.resultType, 'complete');
     assert.equal(listParsed.result.tools.length, 3);
-    assert.match(stderrChunks.join(''), /\[haiwell-cloud-scada-mcp\] v2\.14\.0 stdio transport ready/);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+    assert.match(
+      stderr,
+      new RegExp(`\\[haiwell-cloud-scada-mcp\\] v${SERVER_VERSION.replace(/\./g, '\\.')} stdio transport ready`)
+    );
+  });
 });

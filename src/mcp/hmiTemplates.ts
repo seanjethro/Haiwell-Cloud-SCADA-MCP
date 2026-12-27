@@ -1,4 +1,4 @@
-import { getGroupPanelHeaderHeight, resolveScreenTheme } from './hmiDesignSystem';
+import { findSmallestContainingPanel, getGroupPanelHeaderHeight, resolveScreenTheme } from './hmiDesignSystem';
 import type {
   HmiIndustryDomain,
   HmiPipeRoute,
@@ -226,20 +226,8 @@ function scaleScreen(screen: HmiScreen, targetW: number, targetH: number): HmiSc
   const origParentById = new Map<string, string>();
   for (const w of screen.widgets) {
     if (w.type === 'GROUP_PANEL') continue;
-    const cx = w.x + w.width / 2;
-    const cy = w.y + w.height / 2;
-    let bestId: string | null = null;
-    let bestArea = Infinity;
-    for (const p of origPanels) {
-      if (cx >= p.x && cx <= p.x + p.width && cy >= p.y && cy <= p.y + p.height) {
-        const area = p.width * p.height;
-        if (area < bestArea) {
-          bestArea = area;
-          bestId = p.id;
-        }
-      }
-    }
-    if (bestId) origParentById.set(w.id, bestId);
+    const p = findSmallestContainingPanel(origPanels, w.x + w.width / 2, w.y + w.height / 2);
+    if (p) origParentById.set(w.id, p.id);
   }
 
   const scaleProps = (w: HmiWidget): HmiWidget['props'] => {
@@ -370,6 +358,14 @@ function makeIndicatorProps(item: TemplateIndicatorItem): Record<string, string 
   return item.invertDisplay ? { invertDisplay: true } : undefined;
 }
 
+function commandRowLayout(count: number, x2: number, x3: number, w2: number, w3: number) {
+  return {
+    gap: count <= 2 ? 20 : 16,
+    width: count === 1 ? 140 : count === 2 ? w2 : w3,
+    startX: count === 3 ? x3 : x2,
+  };
+}
+
 /**
  * Instantiates a pixel-aligned HMI screen template and returns truncation warnings
  * when supplied arrays exceed the template's visual slot limits.
@@ -401,9 +397,7 @@ export function instantiateHmiTemplateDetailed(input: InstantiateTemplateInput):
       height: 466,
     });
     const cmds = takeWithWarning(input.commands, 3, 'commands', warnings);
-    const cmdGap = cmds.length <= 2 ? 20 : 16;
-    const cmdW = cmds.length === 1 ? 140 : cmds.length === 2 ? 128 : 84;
-    const cmdStartX = cmds.length === 3 ? 26 : 28;
+    const { gap: cmdGap, width: cmdW, startX: cmdStartX } = commandRowLayout(cmds.length, 28, 26, 128, 84);
     cmds.forEach((c, i) => {
       widgets.push({
         id: `${key}_cmd_${i}`,
@@ -687,9 +681,7 @@ export function instantiateHmiTemplateDetailed(input: InstantiateTemplateInput):
       height: 138,
     });
     const qcs = takeWithWarning(input.quickCommands, 3, 'quickCommands', warnings);
-    const qcGap = qcs.length <= 2 ? 20 : 16;
-    const qcW = qcs.length === 1 ? 140 : qcs.length === 2 ? 128 : 84;
-    const qcStartX = qcs.length === 3 ? 28 : 32;
+    const { gap: qcGap, width: qcW, startX: qcStartX } = commandRowLayout(qcs.length, 32, 28, 128, 84);
     qcs.forEach((qc, i) => {
       widgets.push({
         id: `${key}_qc_${i}`,
@@ -950,9 +942,7 @@ export function instantiateHmiTemplateDetailed(input: InstantiateTemplateInput):
 
     widgets.push({ id: `${key}_p_left`, type: 'GROUP_PANEL', label: input.panelTitles?.left ?? 'LINE CONTROL & PLC STATUS', x: 12, y: 84, width: 298, height: panelH });
     const hubCmds = takeWithWarning(input.commands, 3, 'commands', warnings);
-    const hubCmdGap = hubCmds.length <= 2 ? 20 : 16;
-    const hubCmdW = hubCmds.length === 1 ? 140 : hubCmds.length === 2 ? 126 : 80;
-    const hubCmdStartX = hubCmds.length === 3 ? 22 : 24;
+    const { gap: hubCmdGap, width: hubCmdW, startX: hubCmdStartX } = commandRowLayout(hubCmds.length, 24, 22, 126, 80);
     hubCmds.forEach((cmd, i) => {
       widgets.push({
         id: `${key}_cmd_${i}`,

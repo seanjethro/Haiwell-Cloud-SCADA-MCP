@@ -79,7 +79,7 @@ test('parseCliArgs defaults to stdio gateway and parses --http, --port, --host, 
   assert.ok(helpText.includes('--profile'));
 });
 
-test('package.json, server.json, SERVER_VERSION, and SKILL.md stay synchronized and safe for npm publish', () => {
+test('package.json, server.json, and SERVER_VERSION stay synchronized and safe for npm publish', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf-8')) as {
     name: string;
     version: string;

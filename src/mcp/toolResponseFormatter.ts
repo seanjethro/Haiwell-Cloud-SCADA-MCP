@@ -8,6 +8,8 @@
  * 3. Optional `_meta.ui` pointer for inline MCP Apps visual previews.
  */
 
+import { asRecord } from './tools/shared';
+
 export interface ToolResultEnvelope {
   ok: boolean;
   tool?: string;
@@ -19,13 +21,17 @@ export interface ToolResultEnvelope {
     message?: string;
     details?: unknown;
     hint?: string;
+    remediationHint?: string;
   };
   [key: string]: unknown;
 }
 
-function asRecord(v: unknown): Record<string, unknown> | undefined {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
-}
+const HINT_ALLOWLIST =
+  'Add the target PLC IPv4/CIDR to HAIWELL_LIVE_PLC_ALLOWLIST before probing or writing live hardware.';
+const HINT_RELEASE_GATE =
+  'Run haiwell_project_audit_safety and haiwell_project_run_fat until deploymentReady=true before deploying.';
+const HINT_DEFAULT =
+  'Inspect structuredContent.error for details or run haiwell_project_audit_safety to diagnose project state.';
 
 function collectArtifactUris(value: unknown, out: string[] = [], depth = 0): string[] {
   if (depth > 4 || out.length >= 5) return out;
@@ -51,10 +57,8 @@ export function buildActionableErrorHint(code?: string, toolName?: string, messa
   const msg = message ?? '';
   switch (code) {
     case 'TOOL_NOT_FOUND':
-    case 'UNKNOWN_TOOL':
       return 'Use haiwell_discover(query) to find exact registered tool names.';
     case 'SCHEMA_VALIDATION_ERROR':
-    case 'VALIDATION_ERROR':
       return toolName
         ? `Hydrate the exact schema via haiwell_discover(names: ["${toolName}"], detail: "schema") and fix invalid fields.`
         : 'Check parameter types and required fields via haiwell_discover(detail: "schema").';
@@ -62,32 +66,22 @@ export function buildActionableErrorHint(code?: string, toolName?: string, messa
       return 'Fetch the latest project revision via haiwell_project_get and retry with updated expectedRevision.';
     case 'RECURSIVE_GATEWAY_FORBIDDEN':
       return 'Call concrete Haiwell domain tool names inside haiwell_call / haiwell_execute rather than nesting gateway meta-tools.';
-    case 'HOST_NOT_ALLOWLISTED':
-      return 'Add the target PLC IPv4/CIDR to HAIWELL_LIVE_PLC_ALLOWLIST before probing or writing live hardware.';
-    case 'APPROVAL_REQUIRED':
-    case 'HUMAN_APPROVAL_REQUIRED':
     case 'HUMAN_APPROVAL_FAILED':
       return 'Approve the pending challenge out-of-band via POST /api/approvals/:challengeId/approve, then retry with the single-use approvalToken.';
-    case 'SAFETY_OVERRIDE_REQUIRED':
     case 'RELEASE_GATE_FAILED':
-      return 'Run haiwell_project_audit_safety and haiwell_project_run_fat until deploymentReady=true before deploying.';
+      return HINT_RELEASE_GATE;
     case 'TOOL_NOT_IN_PROFILE':
       return 'Switch to --profile=all or call through the default gateway tools (haiwell_discover / haiwell_call).';
     case 'EXECUTION_ERROR':
-    case 'GATEWAY_EXECUTION_ERROR': {
-      if (msg.includes('ALLOWLIST') || msg.includes('not allowlisted')) {
-        return 'Add the target PLC IPv4/CIDR to HAIWELL_LIVE_PLC_ALLOWLIST before probing or writing live hardware.';
-      }
+    case 'GATEWAY_EXECUTION_ERROR':
+      if (msg.includes('ALLOWLIST') || msg.includes('not allowlisted')) return HINT_ALLOWLIST;
       if (msg.includes('HUMAN_APPROVAL') || msg.includes('CHALLENGE_')) {
         return 'Inspect GET /api/approvals/:challengeId and approve out-of-band via POST /api/approvals/:challengeId/approve before retrying.';
       }
-      if (msg.includes('RELEASE_GATE_FAILED')) {
-        return 'Run haiwell_project_audit_safety and haiwell_project_run_fat until deploymentReady=true before proposing hardware deployment.';
-      }
-      return 'Inspect structuredContent.error for details or run haiwell_project_audit_safety to diagnose project state.';
-    }
+      if (msg.includes('RELEASE_GATE_FAILED')) return HINT_RELEASE_GATE;
+      return HINT_DEFAULT;
     default:
-      return 'Inspect structuredContent.error for details or run haiwell_project_audit_safety to diagnose project state.';
+      return HINT_DEFAULT;
   }
 }
 
@@ -99,7 +93,8 @@ export function formatToolSummaryText(result: ToolResultEnvelope): string {
   if (!result.ok) {
     const code = result.error?.code ?? 'TOOL_ERROR';
     const msg = result.error?.message ?? 'Tool execution failed.';
-    const hint = result.error?.hint ?? buildActionableErrorHint(code, result.tool, msg);
+    const hint =
+      result.error?.hint ?? result.error?.remediationHint ?? buildActionableErrorHint(code, result.tool, msg);
     return `ERROR [${code}] ${toolLabel}${modeTag}: ${msg}\nNext step: ${hint}`;
   }
 

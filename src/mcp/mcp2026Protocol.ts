@@ -16,7 +16,7 @@
 import { HMI_PREVIEW_APP_URI } from './hmiPreviewApp';
 import { SERVER_VERSION } from './version';
 import { HAIWELL_TOOLS, type ToolProfile } from './toolRegistry';
-import { getExecutionModeCounts } from './tools/shared';
+import { asRecord, getExecutionModeCounts } from './tools/shared';
 
 export const MCP_LATEST_VERSION = '2026-07-28' as const;
 export const MCP_LEGACY_VERSION = '2025-03-26' as const;
@@ -53,10 +53,6 @@ export interface McpRequestContext {
   supportsUrlElicitation: boolean;
   supportsMcpApps: boolean;
   inputResponses: Record<string, ElicitationResponseEntry>;
-}
-
-function asRecord(v: unknown): Record<string, unknown> | undefined {
-  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 }
 
 export function resolveProtocolVersion(
@@ -236,6 +232,32 @@ export interface PreCallElicitationOutcome {
   cancelMessage?: string;
 }
 
+function buildFormElicitation(
+  key: string,
+  message: string,
+  properties: Record<string, Record<string, unknown>>,
+  required: string[]
+): InputRequiredResult {
+  return {
+    resultType: 'inputRequired',
+    inputRequests: {
+      [key]: {
+        method: 'elicitation/create',
+        params: {
+          mode: 'form',
+          message,
+          requestedSchema: { type: 'object', properties, required },
+        },
+      },
+    },
+    _meta: buildServerInfoMeta(),
+  };
+}
+
+function cancelledOutcome(rawArgs: Record<string, unknown>, cancelMessage: string): PreCallElicitationOutcome {
+  return { action: 'cancelled', mergedArgs: rawArgs, cancelMessage };
+}
+
 /**
  * Stateless MRTR Form Elicitation for non-sensitive industrial parameters.
  * Strictly NEVER collects passwords, API keys, or approval secrets via form mode.
@@ -250,19 +272,13 @@ export function evaluatePreCallElicitation(
   }
 
   // Unwrap gateway `haiwell_call` so form elicitation works identically in gateway & direct modes
-  // Note: haiwell_call's schema uses `args` (also accept legacy `arguments` alias defensively).
   const isGatewayCall = rpcToolName === 'haiwell_call';
   const targetTool = isGatewayCall && typeof rawArgs.tool === 'string' ? rawArgs.tool : rpcToolName;
   const targetArgs: Record<string, unknown> = isGatewayCall
-    ? { ...(asRecord(rawArgs.args) ?? asRecord(rawArgs.arguments) ?? {}) }
+    ? { ...(asRecord(rawArgs.args) ?? {}) }
     : { ...rawArgs };
-
-  const applyMerged = (updated: Record<string, unknown>): Record<string, unknown> => {
-    if (!isGatewayCall) return updated;
-    const next: Record<string, unknown> = { ...rawArgs, args: updated };
-    delete next.arguments;
-    return next;
-  };
+  const applyMerged = (updated: Record<string, unknown>): Record<string, unknown> =>
+    isGatewayCall ? { ...rawArgs, args: updated } : updated;
 
   // 1. Live Modbus TCP probe missing target PLC IP/host or startAddress
   if (targetTool === 'haiwell_plc_live_probe') {
@@ -272,21 +288,17 @@ export function evaluatePreCallElicitation(
       const resp = ctx.inputResponses['haiwell_plc_target'];
       if (resp) {
         if (resp.action !== 'accept') {
-          return {
-            action: 'cancelled',
-            mergedArgs: rawArgs,
-            cancelMessage: 'Live PLC probe cancelled by operator.',
-          };
+          return cancelledOutcome(rawArgs, 'Live PLC probe cancelled by operator.');
         }
-        const content = resp.content ?? {};
+        const c = resp.content ?? {};
         const merged: Record<string, unknown> = {
           ...targetArgs,
-          ...(typeof content.host === 'string' && content.host.trim() ? { host: content.host.trim() } : {}),
-          ...(typeof content.port === 'number' ? { port: content.port } : {}),
-          ...(typeof content.unitId === 'number' ? { unitId: content.unitId } : {}),
-          ...(typeof content.functionCode === 'number' ? { functionCode: content.functionCode } : {}),
-          ...(typeof content.startAddress === 'number' ? { startAddress: content.startAddress } : {}),
-          ...(typeof content.quantity === 'number' ? { quantity: content.quantity } : {}),
+          ...(typeof c.host === 'string' && c.host.trim() ? { host: c.host.trim() } : {}),
+          ...(typeof c.port === 'number' ? { port: c.port } : {}),
+          ...(typeof c.unitId === 'number' ? { unitId: c.unitId } : {}),
+          ...(typeof c.functionCode === 'number' ? { functionCode: c.functionCode } : {}),
+          ...(typeof c.startAddress === 'number' ? { startAddress: c.startAddress } : {}),
+          ...(typeof c.quantity === 'number' ? { quantity: c.quantity } : {}),
         };
         if (typeof merged.host === 'string' && merged.host.trim() && typeof merged.startAddress === 'number') {
           return { action: 'proceed', mergedArgs: applyMerged(merged) };
@@ -295,72 +307,59 @@ export function evaluatePreCallElicitation(
       return {
         action: 'elicit',
         mergedArgs: rawArgs,
-        inputRequiredResult: {
-          resultType: 'inputRequired',
-          inputRequests: {
-            haiwell_plc_target: {
-              method: 'elicitation/create',
-              params: {
-                mode: 'form',
-                message:
-                  'Enter the allowlisted PLC Modbus TCP target settings to probe (read-only).',
-                requestedSchema: {
-                  type: 'object',
-                  properties: {
-                    host: {
-                      type: 'string',
-                      title: 'PLC IPv4 Address',
-                      description: 'Target PLC IPv4 host listed in HAIWELL_LIVE_PLC_ALLOWLIST (e.g. 192.168.1.50).',
-                      minLength: 7,
-                      maxLength: 64,
-                    },
-                    port: {
-                      type: 'integer',
-                      title: 'Modbus TCP Port',
-                      description: 'Standard Modbus TCP port (default 502).',
-                      minimum: 1,
-                      maximum: 65535,
-                      default: 502,
-                    },
-                    unitId: {
-                      type: 'integer',
-                      title: 'Station / Unit ID',
-                      description: 'Modbus slave/station ID (0-255).',
-                      minimum: 0,
-                      maximum: 255,
-                      default: 1,
-                    },
-                    functionCode: {
-                      type: 'integer',
-                      title: 'Modbus Read Function Code',
-                      description: 'Read-only FC: 1=Coils, 2=Discrete Inputs, 3=Holding Registers, 4=Input Registers.',
-                      enum: [1, 2, 3, 4],
-                      default: 3,
-                    },
-                    startAddress: {
-                      type: 'integer',
-                      title: 'Start Register Address (0-based)',
-                      description: 'Zero-based Modbus start address (0-65535).',
-                      minimum: 0,
-                      maximum: 65535,
-                      default: 0,
-                    },
-                    quantity: {
-                      type: 'integer',
-                      title: 'Register Count',
-                      description: 'Number of registers/coils to read (1-125).',
-                      minimum: 1,
-                      maximum: 125,
-                      default: 2,
-                    },
-                  },
-                  required: ['host', 'startAddress'],
-                },
-              },
+        inputRequiredResult: buildFormElicitation(
+          'haiwell_plc_target',
+          'Enter the allowlisted PLC Modbus TCP target settings to probe (read-only).',
+          {
+            host: {
+              type: 'string',
+              title: 'PLC IPv4 Address',
+              description: 'Target PLC IPv4 host listed in HAIWELL_LIVE_PLC_ALLOWLIST (e.g. 192.168.1.50).',
+              minLength: 7,
+              maxLength: 64,
+            },
+            port: {
+              type: 'integer',
+              title: 'Modbus TCP Port',
+              description: 'Standard Modbus TCP port (default 502).',
+              minimum: 1,
+              maximum: 65535,
+              default: 502,
+            },
+            unitId: {
+              type: 'integer',
+              title: 'Station / Unit ID',
+              description: 'Modbus slave/station ID (0-255).',
+              minimum: 0,
+              maximum: 255,
+              default: 1,
+            },
+            functionCode: {
+              type: 'integer',
+              title: 'Modbus Read Function Code',
+              description: 'Read-only FC: 1=Coils, 2=Discrete Inputs, 3=Holding Registers, 4=Input Registers.',
+              enum: [1, 2, 3, 4],
+              default: 3,
+            },
+            startAddress: {
+              type: 'integer',
+              title: 'Start Register Address (0-based)',
+              description: 'Zero-based Modbus start address (0-65535).',
+              minimum: 0,
+              maximum: 65535,
+              default: 0,
+            },
+            quantity: {
+              type: 'integer',
+              title: 'Register Count',
+              description: 'Number of registers/coils to read (1-125).',
+              minimum: 1,
+              maximum: 125,
+              default: 2,
             },
           },
-          _meta: buildServerInfoMeta(),
-        },
+          ['host', 'startAddress']
+        ),
       };
     }
   }
@@ -374,16 +373,12 @@ export function evaluatePreCallElicitation(
       const resp = ctx.inputResponses['haiwell_project_setup'];
       if (resp) {
         if (resp.action !== 'accept') {
-          return {
-            action: 'cancelled',
-            mergedArgs: rawArgs,
-            cancelMessage: 'Project creation cancelled by user.',
-          };
+          return cancelledOutcome(rawArgs, 'Project creation cancelled by user.');
         }
-        const content = resp.content ?? {};
+        const c = resp.content ?? {};
         const resolvedName =
-          typeof content.name === 'string' && content.name.trim()
-            ? content.name.trim()
+          typeof c.name === 'string' && c.name.trim()
+            ? c.name.trim()
             : typeof targetArgs.name === 'string'
               ? targetArgs.name.trim()
               : '';
@@ -393,8 +388,8 @@ export function evaluatePreCallElicitation(
           .replace(/^_+|_+$/g, '')
           .slice(0, 48);
         const resolvedId =
-          typeof content.id === 'string' && /^[a-z0-9_-]{3,48}$/.test(content.id.trim())
-            ? content.id.trim()
+          typeof c.id === 'string' && /^[a-z0-9_-]{3,48}$/.test(c.id.trim())
+            ? c.id.trim()
             : hasId
               ? String(targetArgs.id).trim()
               : slugFromName.length >= 3
@@ -404,8 +399,8 @@ export function evaluatePreCallElicitation(
           ...targetArgs,
           id: resolvedId,
           ...(resolvedName ? { name: resolvedName } : {}),
-          ...(typeof content.targetHardware === 'string' ? { targetHardware: content.targetHardware } : {}),
-          ...(typeof content.description === 'string' ? { description: content.description } : {}),
+          ...(typeof c.targetHardware === 'string' ? { targetHardware: c.targetHardware } : {}),
+          ...(typeof c.description === 'string' ? { description: c.description } : {}),
         };
         if (typeof merged.id === 'string' && typeof merged.name === 'string' && typeof merged.targetHardware === 'string') {
           return { action: 'proceed', mergedArgs: applyMerged(merged) };
@@ -414,67 +409,98 @@ export function evaluatePreCallElicitation(
       return {
         action: 'elicit',
         mergedArgs: rawArgs,
-        inputRequiredResult: {
-          resultType: 'inputRequired',
-          inputRequests: {
-            haiwell_project_setup: {
-              method: 'elicitation/create',
-              params: {
-                mode: 'form',
-                message: 'Specify the new Haiwell SCADA project ID, name, and target HMI/SCADA hardware.',
-                requestedSchema: {
-                  type: 'object',
-                  properties: {
-                    id: {
-                      type: 'string',
-                      title: 'Project ID (slug)',
-                      description: 'Lowercase alphanumeric, dash, or underscore (3-48 chars, e.g. chiller_line2). Optional — auto-generated from name if omitted.',
-                      minLength: 3,
-                      maxLength: 48,
-                    },
-                    name: {
-                      type: 'string',
-                      title: 'Project Name',
-                      description: 'Descriptive plant or machine project name (e.g. Chiller_Plant_Line2).',
-                      minLength: 2,
-                      maxLength: 120,
-                    },
-                    targetHardware: {
-                      type: 'string',
-                      title: 'Target Hardware',
-                      description: 'Haiwell HMI panel, CBOX, or PC SCADA target.',
-                      enum: [
-                        'CLOUD_HMI_C10',
-                        'CLOUD_HMI_C7',
-                        'CLOUD_HMI_B10',
-                        'CLOUD_HMI_B7',
-                        'CLOUD_HMI_A10_PRO',
-                        'CLOUD_HMI_D10_PRO',
-                        'CLOUD_BOX_CBOX',
-                        'PC_SCADA',
-                        'IPC_SCADA',
-                      ],
-                      default: 'CLOUD_HMI_C10',
-                    },
-                    description: {
-                      type: 'string',
-                      title: 'Engineering Notes',
-                      description: 'Optional process or line description.',
-                      maxLength: 240,
-                    },
-                  },
-                  required: ['name', 'targetHardware'],
-                },
-              },
+        inputRequiredResult: buildFormElicitation(
+          'haiwell_project_setup',
+          'Specify the new Haiwell SCADA project ID, name, and target HMI/SCADA hardware.',
+          {
+            id: {
+              type: 'string',
+              title: 'Project ID (slug)',
+              description:
+                'Lowercase alphanumeric, dash, or underscore (3-48 chars, e.g. chiller_line2). Optional — auto-generated from name if omitted.',
+              minLength: 3,
+              maxLength: 48,
+            },
+            name: {
+              type: 'string',
+              title: 'Project Name',
+              description: 'Descriptive plant or machine project name (e.g. Chiller_Plant_Line2).',
+              minLength: 2,
+              maxLength: 120,
+            },
+            targetHardware: {
+              type: 'string',
+              title: 'Target Hardware',
+              description: 'Haiwell HMI panel, CBOX, or PC SCADA target.',
+              enum: [
+                'CLOUD_HMI_C10',
+                'CLOUD_HMI_C7',
+                'CLOUD_HMI_B10',
+                'CLOUD_HMI_B7',
+                'CLOUD_HMI_A10_PRO',
+                'CLOUD_HMI_D10_PRO',
+                'CLOUD_BOX_CBOX',
+                'PC_SCADA',
+                'IPC_SCADA',
+              ],
+              default: 'CLOUD_HMI_C10',
+            },
+            description: {
+              type: 'string',
+              title: 'Engineering Notes',
+              description: 'Optional process or line description.',
+              maxLength: 240,
             },
           },
-          _meta: buildServerInfoMeta(),
-        },
+          ['name', 'targetHardware']
+        ),
       };
     }
   }
 
   return { action: 'proceed', mergedArgs: rawArgs };
+}
+
+/**
+ * Shared 2026-07-28 MRTR pre-call interceptor for both HTTP and stdio transports.
+ * Returns an immediate JSON-RPC response when eliciting/cancelling, or updated args to dispatch.
+ */
+export function handle2026PreCall(
+  msg: Record<string, unknown>,
+  normalizedArgs: Record<string, unknown>,
+  ctx: McpRequestContext
+): { immediateResponse: Record<string, unknown> } | { mergedArgs: Record<string, unknown> } {
+  const params = asRecord(msg.params);
+  if (!ctx.is2026 || typeof params?.name !== 'string') {
+    return { mergedArgs: normalizedArgs };
+  }
+  const elicit = evaluatePreCallElicitation(params.name, normalizedArgs, ctx);
+  if (elicit.action === 'elicit' && elicit.inputRequiredResult) {
+    return {
+      immediateResponse: {
+        jsonrpc: '2.0',
+        id: msg.id ?? null,
+        result: elicit.inputRequiredResult,
+      },
+    };
+  }
+  if (elicit.action === 'cancelled') {
+    return {
+      immediateResponse: decorate2026JsonRpcResponse(
+        {
+          jsonrpc: '2.0',
+          id: msg.id ?? null,
+          result: {
+            isError: false,
+            content: [{ type: 'text', text: elicit.cancelMessage ?? 'Action cancelled.' }],
+            structuredContent: { ok: false, cancelled: true, message: elicit.cancelMessage },
+          },
+        },
+        ctx.protocolVersion
+      ),
+    };
+  }
+  return { mergedArgs: elicit.mergedArgs };
 }
 
 /**
@@ -549,6 +575,31 @@ export function evaluatePostCallUrlElicitation(
       'io.haiwell/approvalEndpoint': approvalUrl,
     },
   };
+}
+
+/**
+ * Shared 2026-07-28 post-call transformer for both HTTP and stdio transports:
+ * swaps pending OT approval results into URL-mode `inputRequired`, otherwise decorates result metadata.
+ */
+export function finalize2026Result(
+  parsed: unknown,
+  ctx: McpRequestContext,
+  baseUrl?: string
+): unknown {
+  const msg = asRecord(parsed);
+  const resObj = asRecord(msg?.result);
+  const structured = asRecord(resObj?.structuredContent);
+  if (msg && structured) {
+    const urlElicit = evaluatePostCallUrlElicitation(structured, ctx, baseUrl);
+    if (urlElicit) {
+      return {
+        jsonrpc: '2.0',
+        id: msg.id ?? null,
+        result: urlElicit,
+      };
+    }
+  }
+  return decorate2026JsonRpcResponse(parsed, ctx.protocolVersion);
 }
 
 export function isVisualHmiTool(toolName: string): boolean {

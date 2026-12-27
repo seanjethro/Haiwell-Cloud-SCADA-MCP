@@ -629,44 +629,44 @@ export function generateClientConfigs(baseUrl: string) {
   const mcpUrl = `${baseUrl.replace(/\/$/, '')}/mcp`;
   const repoDir = process.cwd();
   const stdioEntryPath = path.resolve(repoDir, 'src/mcp/stdio.ts');
+  const buildJsonConfig = (
+    rootKey: 'servers' | 'mcpServers',
+    remote: Record<string, string>,
+    localName: string,
+    includeLocalType: boolean
+  ) =>
+    JSON.stringify(
+      {
+        [rootKey]: {
+          'haiwell-cloud-scada': remote,
+          [localName]: {
+            ...(includeLocalType ? { type: 'stdio' } : {}),
+            command: 'npx',
+            args: ['tsx', stdioEntryPath],
+            cwd: repoDir,
+          },
+        },
+      },
+      null,
+      2
+    );
+
   return {
     vscode: {
       client: 'VS Code (GitHub Copilot / MCP)',
       filename: '.vscode/mcp.json',
       transport: 'Streamable HTTP or local stdio',
-      config: JSON.stringify(
-        {
-          servers: {
-            'haiwell-cloud-scada': { type: 'http', url: mcpUrl },
-            'haiwell-cloud-scada-local': {
-              type: 'stdio',
-              command: 'npx',
-              args: ['tsx', stdioEntryPath],
-              cwd: repoDir,
-            },
-          },
-        },
-        null,
-        2
-      ),
+      config: buildJsonConfig('servers', { type: 'http', url: mcpUrl }, 'haiwell-cloud-scada-local', true),
     },
     antigravity: {
       client: 'Google Antigravity',
       filename: '~/.gemini/antigravity/mcp_config.json',
       transport: 'Streamable HTTP + SKILL.md',
-      config: JSON.stringify(
-        {
-          mcpServers: {
-            'haiwell-cloud-scada': { serverUrl: mcpUrl, transport: 'streamable-http' },
-            'haiwell-cloud-scada-stdio': {
-              command: 'npx',
-              args: ['tsx', stdioEntryPath],
-              cwd: repoDir,
-            },
-          },
-        },
-        null,
-        2
+      config: buildJsonConfig(
+        'mcpServers',
+        { serverUrl: mcpUrl, transport: 'streamable-http' },
+        'haiwell-cloud-scada-stdio',
+        false
       ),
     },
     'claude-code': {
@@ -674,21 +674,7 @@ export function generateClientConfigs(baseUrl: string) {
       filename: '.mcp.json',
       cliCommand: `claude mcp add --transport http haiwell-cloud-scada ${mcpUrl}`,
       transport: 'Streamable HTTP or stdio',
-      config: JSON.stringify(
-        {
-          mcpServers: {
-            'haiwell-cloud-scada': { type: 'http', url: mcpUrl },
-            'haiwell-cloud-scada-local': {
-              type: 'stdio',
-              command: 'npx',
-              args: ['tsx', stdioEntryPath],
-              cwd: repoDir,
-            },
-          },
-        },
-        null,
-        2
-      ),
+      config: buildJsonConfig('mcpServers', { type: 'http', url: mcpUrl }, 'haiwell-cloud-scada-local', true),
     },
     codex: {
       client: 'OpenAI Codex CLI',

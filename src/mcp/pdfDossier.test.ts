@@ -3,13 +3,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createApp } from '../../server';
 import { ArtifactStore } from './artifactStore';
-import { createHaiwellMcpServer } from './createMcpServer';
+import { connectTestMcp, withExtractedMcpbStdio, withTestHttpServer } from './testHelpers';
 import {
   compileProjectPdfDossier,
   discoverCjkFontPath,
@@ -166,12 +164,9 @@ test('MCP gateway haiwell_project_export_pdf saves disk file and exposes binary 
 
   const store = new HaiwellProjectStore();
   const artifactStore = new ArtifactStore();
-  const server = createHaiwellMcpServer(store, 'gateway', artifactStore);
-  const client = new Client({ name: 'pdf-test-client', version: '1.0.0' });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const { client, close } = await connectTestMcp(store, 'gateway', artifactStore, 'pdf-test-client');
 
   try {
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     const callRes = await client.callTool({
       name: 'haiwell_call',
@@ -237,8 +232,7 @@ test('MCP gateway haiwell_project_export_pdf saves disk file and exposes binary 
     const dynBuf = Buffer.from(dynContent.blob, 'base64');
     assert.equal(dynBuf.subarray(0, 5).toString('ascii'), '%PDF-');
   } finally {
-    await client.close();
-    await server.close();
+    await close();
     if (prevExportDir === undefined) delete process.env.HAIWELL_PDF_EXPORT_DIR;
     else process.env.HAIWELL_PDF_EXPORT_DIR = prevExportDir;
     fs.rmSync(tmpExportDir, { recursive: true, force: true });
@@ -250,16 +244,7 @@ test('HTTP endpoints serve binary PDF downloads, reject binary line-slicing, and
   const artifactStore = new ArtifactStore();
   const authToken = 'test-pdf-secret-token-2026';
   const app = createApp(store, { authToken, artifactStore });
-  const srv = app.listen(0, '127.0.0.1');
-  await new Promise<void>((resolve, reject) => {
-    srv.once('listening', () => resolve());
-    srv.once('error', reject);
-  });
-  const addr = srv.address();
-  assert.ok(addr && typeof addr === 'object');
-  const baseUrl = `http://127.0.0.1:${addr.port}`;
-
-  try {
+  await withTestHttpServer(app, async (baseUrl) => {
     // 1. Unauthenticated PDF download must be blocked with 401
     const unauthRes = await fetch(`${baseUrl}/api/projects/prj_chiller_plant_01/documentation.pdf`);
     assert.equal(unauthRes.status, 401);
@@ -350,24 +335,13 @@ test('HTTP endpoints serve binary PDF downloads, reject binary line-slicing, and
     const initJson = (await initRes.json()) as { result?: { protocolVersion?: string; resultType?: string } };
     assert.equal(initJson.result?.protocolVersion, '2026-07-28');
     assert.equal(initJson.result?.resultType, 'complete');
-  } finally {
-    srv.closeAllConnections?.();
-    await new Promise<void>((resolve) => srv.close(() => resolve()));
-  }
+  });
 });
 
 test('POST /api/approvals/:id/reject enforces X-Human-Operator-Confirm when no tokens are set', async () => {
   const store = new HaiwellProjectStore();
   const app = createApp(store, { authToken: '', approvalAdminToken: '' });
-  const srv = app.listen(0, '127.0.0.1');
-  await new Promise<void>((resolve, reject) => {
-    srv.once('listening', () => resolve());
-    srv.once('error', reject);
-  });
-  const addr = srv.address();
-  assert.ok(addr && typeof addr === 'object');
-  const baseUrl = `http://127.0.0.1:${addr.port}`;
-  try {
+  await withTestHttpServer(app, async (baseUrl) => {
     const blocked = await fetch(`${baseUrl}/api/approvals/fake/reject`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -376,104 +350,60 @@ test('POST /api/approvals/:id/reject enforces X-Human-Operator-Confirm when no t
     assert.equal(blocked.status, 403);
     const blockedJson = (await blocked.json()) as { error?: { code?: string } };
     assert.equal(blockedJson.error?.code, 'HUMAN_CONFIRM_HEADER_REQUIRED');
-  } finally {
-    srv.closeAllConnections?.();
-    await new Promise<void>((resolve) => srv.close(() => resolve()));
-  }
+  });
 });
 
 test('Standalone .mcpb bundle compiles PDF without node_modules via pdfkit.standalone.js', async () => {
-  const bundlePath = path.join(process.cwd(), 'dist', 'haiwell-cloud-scada-mcp.mcpb');
-  if (!fs.existsSync(bundlePath)) {
-    // Build .mcpb automatically if not present yet
-    execFileSync(process.execPath, [path.join(process.cwd(), 'scripts', 'buildMcpb.mjs')], {
-      cwd: process.cwd(),
-      stdio: 'pipe',
-    });
-  }
-  assert.ok(fs.existsSync(bundlePath), 'Expected dist/haiwell-cloud-scada-mcp.mcpb to exist');
+  await withExtractedMcpbStdio(async ({ tmpDir, sendFrames }) => {
+    const exportDir = path.join(tmpDir, 'out');
+    fs.mkdirSync(exportDir, { recursive: true });
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'haiwell-mcpb-pdf-'));
-  const exportDir = path.join(tmpDir, 'out');
-  fs.mkdirSync(exportDir, { recursive: true });
-  try {
-    try {
-      execFileSync('unzip', ['-q', bundlePath, '-d', tmpDir], { stdio: 'pipe' });
-    } catch {
-      execFileSync('python3', ['-m', 'zipfile', '-e', bundlePath, tmpDir], { stdio: 'pipe' });
-    }
-    const cliEntry = path.join(tmpDir, 'dist', 'cli.js');
-    assert.ok(fs.existsSync(cliEntry), 'Extracted .mcpb must contain dist/cli.js');
-    assert.ok(!fs.existsSync(path.join(tmpDir, 'node_modules')), 'Standalone .mcpb test must have zero node_modules');
-
-    const rpcResponse = await new Promise<Record<string, unknown>>((resolve, reject) => {
-      const child = spawn(process.execPath, [cliEntry, '--stdio'], {
-        cwd: tmpDir,
-        env: { ...process.env, HAIWELL_PDF_EXPORT_DIR: exportDir },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-      let stdoutBuf = '';
-      let stderrBuf = '';
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL');
-        reject(new Error(`Standalone .mcpb stdio timed out. stderr=${stderrBuf}`));
-      }, 15000);
-
-      child.stderr.on('data', (d) => {
-        stderrBuf += d.toString('utf-8');
-      });
-      child.stdout.on('data', (d) => {
-        stdoutBuf += d.toString('utf-8');
-        const lines = stdoutBuf.split('\n').filter((l) => l.trim().length > 0);
-        for (const line of lines) {
-          try {
-            const msg = JSON.parse(line) as Record<string, unknown>;
-            if (msg.id === 2) {
-              clearTimeout(timer);
-              child.stdin.end();
-              child.kill('SIGKILL');
-              resolve(msg);
-              return;
-            }
-          } catch {
-            // wait for complete line
-          }
-        }
-      });
-      child.on('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-
-      const initReq = JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: {
-          protocolVersion: '2025-03-26',
-          capabilities: {},
-          clientInfo: { name: 'mcpb-pdf-smoke', version: '1.0.0' },
+    const { stdoutLines } = await sendFrames({
+      env: { HAIWELL_PDF_EXPORT_DIR: exportDir },
+      timeoutMs: 15000,
+      requests: [
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'mcpb-pdf-smoke', version: '1.0.0' },
+          },
         },
-      });
-      const callReq = JSON.stringify({
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'tools/call',
-        params: {
-          name: 'haiwell_call',
-          arguments: {
-            tool: 'haiwell_project_export_pdf',
-            args: {
-              projectId: 'prj_chiller_plant_01',
-              language: 'bilingual',
-              sections: ['cover', 'hmi_screens', 'variables'],
-              outputPath: 'standalone_smoke.pdf',
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'haiwell_call',
+            arguments: {
+              tool: 'haiwell_project_export_pdf',
+              args: {
+                projectId: 'prj_chiller_plant_01',
+                language: 'bilingual',
+                sections: ['cover', 'hmi_screens', 'variables'],
+                outputPath: 'standalone_smoke.pdf',
+              },
             },
           },
         },
-      });
-      child.stdin.write(`${initReq}\n${callReq}\n`);
+      ],
+      stopWhen: (lines) =>
+        lines.some((line) => {
+          try {
+            return (JSON.parse(line) as { id?: number }).id === 2;
+          } catch {
+            return false;
+          }
+        }),
     });
+
+    const rpcResponse = stdoutLines
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((msg) => msg.id === 2);
+    assert.ok(rpcResponse, 'Expected JSON-RPC response for id=2');
 
     const result = rpcResponse.result as {
       isError?: boolean;
@@ -489,7 +419,5 @@ test('Standalone .mcpb bundle compiles PDF without node_modules via pdfkit.stand
     assert.equal(sha256Hex(savedBuf), result.structuredContent?.data?.sha256);
     assert.equal(pageCount, 3, `Expected 3 pages for cover+hmi_screens+variables, got ${pageCount}`);
     verifyPdfWithGhostscript(savedBuf, 'mcpb-standalone-bilingual', pageCount);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  }, 'haiwell-mcpb-pdf-');
 });

@@ -10,6 +10,7 @@
 
 import crypto from 'node:crypto';
 import { runSimulationSteps } from './simulationEngine';
+import { hasOwnTag } from './tools/shared';
 import type {
   FatAssertion,
   FatAssertionOutcome,
@@ -17,6 +18,21 @@ import type {
   FatSuiteResult,
   HaiwellProject,
 } from './types';
+
+function tagNotFoundOutcome(
+  assertion: FatAssertion,
+  target: string,
+  expected: string
+): FatAssertionOutcome {
+  return {
+    passed: false,
+    kind: assertion.kind,
+    target,
+    expected,
+    actual: 'TAG_NOT_FOUND',
+    description: assertion.description,
+  };
+}
 
 function evaluateAssertion(
   assertion: FatAssertion,
@@ -27,23 +43,15 @@ function evaluateAssertion(
   },
   activeAlarmIds: string[]
 ): FatAssertionOutcome {
-  const hasOwnTag = (name?: string): boolean =>
-    Boolean(name && Object.prototype.hasOwnProperty.call(project.tags, name));
+  const hasTag = (name?: string): name is string => Boolean(name && hasOwnTag(project, name));
 
   switch (assertion.kind) {
     case 'TAG_EQUALS': {
       const target = assertion.tagName ?? '(missing tagName)';
-      if (!hasOwnTag(assertion.tagName)) {
-        return {
-          passed: false,
-          kind: assertion.kind,
-          target,
-          expected: String(assertion.expectedValue),
-          actual: 'TAG_NOT_FOUND',
-          description: assertion.description,
-        };
+      if (!hasTag(assertion.tagName)) {
+        return tagNotFoundOutcome(assertion, target, String(assertion.expectedValue));
       }
-      const actualVal = project.tags[assertion.tagName!].currentValue;
+      const actualVal = project.tags[assertion.tagName].currentValue;
       let passed = false;
       if (typeof actualVal === 'number' && typeof assertion.expectedValue === 'number') {
         const tol = Math.max(0, assertion.tolerance ?? 1e-4);
@@ -63,17 +71,11 @@ function evaluateAssertion(
 
     case 'TAG_RANGE': {
       const target = assertion.tagName ?? '(missing tagName)';
-      if (!hasOwnTag(assertion.tagName)) {
-        return {
-          passed: false,
-          kind: assertion.kind,
-          target,
-          expected: `[${assertion.min ?? '-Inf'}, ${assertion.max ?? '+Inf'}]`,
-          actual: 'TAG_NOT_FOUND',
-          description: assertion.description,
-        };
+      const expectedRange = `[${assertion.min ?? '-Inf'}, ${assertion.max ?? '+Inf'}]`;
+      if (!hasTag(assertion.tagName)) {
+        return tagNotFoundOutcome(assertion, target, expectedRange);
       }
-      const raw = project.tags[assertion.tagName!].currentValue;
+      const raw = project.tags[assertion.tagName].currentValue;
       const num = typeof raw === 'number' ? raw : Number(raw);
       const minOk = assertion.min === undefined || num >= assertion.min;
       const maxOk = assertion.max === undefined || num <= assertion.max;
@@ -81,7 +83,7 @@ function evaluateAssertion(
         passed: Number.isFinite(num) && minOk && maxOk,
         kind: assertion.kind,
         target,
-        expected: `[${assertion.min ?? '-Inf'}, ${assertion.max ?? '+Inf'}]`,
+        expected: expectedRange,
         actual: String(raw),
         description: assertion.description,
       };
@@ -127,17 +129,10 @@ function evaluateAssertion(
 
     case 'OUTPUT_SAFE': {
       const target = assertion.tagName ?? '(missing tagName)';
-      if (!hasOwnTag(assertion.tagName)) {
-        return {
-          passed: false,
-          kind: assertion.kind,
-          target,
-          expected: 'SAFE_DEENERGIZED',
-          actual: 'TAG_NOT_FOUND',
-          description: assertion.description,
-        };
+      if (!hasTag(assertion.tagName)) {
+        return tagNotFoundOutcome(assertion, target, 'SAFE_DEENERGIZED');
       }
-      const tag = project.tags[assertion.tagName!];
+      const tag = project.tags[assertion.tagName];
       const safeVal =
         tag.dataType === 'BOOL' ? false : tag.dataType === 'STRING' ? '' : (tag.safeMin ?? 0);
       const isSafe =
@@ -209,7 +204,7 @@ export function buildDefaultFatScenarios(project: HaiwellProject): FatScenarioSp
 
   // Generate an alarm delay + trigger test for the first enabled HIHI/HI alarm
   const hiAlarm = project.alarms.find((a) => a.enabled && (a.condition === 'HIHI' || a.condition === 'HI'));
-  if (hiAlarm && Object.prototype.hasOwnProperty.call(project.tags, hiAlarm.tagName)) {
+  if (hiAlarm && hasOwnTag(project, hiAlarm.tagName)) {
     const delaySteps = Math.max(1, Math.ceil((hiAlarm.delayOnMs || 1000) / 1000));
     const triggerVal = hiAlarm.threshold + Math.max(1, hiAlarm.deadband + 0.5);
     const clearVal = hiAlarm.threshold - Math.max(1, hiAlarm.deadband + 1.0);
@@ -286,7 +281,7 @@ export function runFatSuite(
 
     if (scenario.initialTagValues) {
       for (const [tagName, val] of Object.entries(scenario.initialTagValues)) {
-        if (Object.prototype.hasOwnProperty.call(clone.tags, tagName)) {
+        if (hasOwnTag(clone, tagName)) {
           clone.tags[tagName].currentValue = val;
           clone.tags[tagName].previousValue = val;
         }

@@ -19,14 +19,11 @@ import { detectWordOverlapConflicts } from './plcAddressing';
 import { isBlockedSsrfHost, probeTcpEndpoint } from './protocolAdapters';
 import { compileDesktopAutomationBridge } from './hmiSpatialEngine';
 import { generateAgentSkillMarkdown } from './resourcesAndPrompts';
+import { withTestHttpServer } from './testHelpers';
 import type { PlcDriverProtocol, TagDefinition } from './types';
 
-function makeStore() {
-  return new HaiwellProjectStore();
-}
-
 test('Inversion #1: Prototype pollution & Object.prototype tag key bypass blocked', async () => {
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
 
   // normalizeAgentArgs strips __proto__, constructor, prototype recursively (including inside JSON strings)
   const polluted = JSON.parse('{"__proto__":{"polluted":true},"nested":{"constructor":"x","ok":1},"jsonStr":"{\\"__proto__\\":{\\"bad\\":1},\\"safe\\":2}"}');
@@ -95,7 +92,7 @@ test('Inversion #2: Exact O(N) MQTT 3.1.1 §4.7 topic matcher (parent "#" match,
 });
 
 test('Inversion #3: haiwell_project_create blocks accidental overwrite unless overwrite=true', async () => {
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
   const blocked = await invokeHaiwellTool(
     'haiwell_project_create',
     { id: 'prj_chiller_plant_01', name: 'Accidental Wipe' },
@@ -245,7 +242,7 @@ test('Inversion #5: Siemens S7 byte-level overlap detection & Omron D/DM aliasin
 });
 
 test('Inversion #6: scriptAnalyzer ignores commented Tag.Write and blocks commented EStop_OK bypass', () => {
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
   const tags = store.getProject('prj_chiller_plant_01').tags;
 
   // Commented-out Tag.Write to RO tag should NOT trigger false-positive error
@@ -265,7 +262,7 @@ test('Inversion #6: scriptAnalyzer ignores commented Tag.Write and blocks commen
 });
 
 test('Inversion #7: Multi-step simulation latches previousValue per scan so RISING_EDGE fires only once', async () => {
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
 
   // Add a RISING_EDGE event trigger on Auto_Mode_Sel (initial value is true; set false first, then inject true)
   await invokeHaiwellTool(
@@ -325,7 +322,7 @@ test('Inversion #8: SSRF bypasses (IPv6-mapped, decimal, hex, octal, 0.0.0.0, me
   assert.equal(isBlockedSsrfHost('10.0.10.15'), false);
 
   // Webhook also blocks SSRF bypasses and invalid payloadTemplate JSON
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
   const whSsrf = await invokeHaiwellTool(
     'haiwell_webhook_configure',
     { id: 'wh_ssrf', name: 'Bad SSRF', url: 'https://0xa9fea9fe/latest/meta-data/' },
@@ -344,7 +341,7 @@ test('Inversion #8: SSRF bypasses (IPv6-mapped, decimal, hex, octal, 0.0.0.0, me
 });
 
 test('Inversion #9: CSV export escapes commas, quotes, newlines, and spreadsheet formulas', async () => {
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
   await invokeHaiwellTool(
     'haiwell_tag_upsert_batch',
     {
@@ -365,7 +362,7 @@ test('Inversion #9: CSV export escapes commas, quotes, newlines, and spreadsheet
 });
 
 test('Inversion #10: Complete cascade deletion leaves ZERO dangling references in safety audit', async () => {
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
   // Create a tag referenced by alarm, recipe, trend, datalink, report, eventTrigger, and MQTT binding
   await invokeHaiwellTool(
     'haiwell_tag_upsert_batch',
@@ -424,7 +421,7 @@ test('Inversion #10: Complete cascade deletion leaves ZERO dangling references i
 });
 
 test('Inversion #11: Desktop bridge Python script uses Base64 (immune to triple-quote/backslash injection) & escapes SendKeys', () => {
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
   const project = store.getProject('prj_chiller_plant_01');
   const screen = JSON.parse(JSON.stringify(project.screens[0]));
   // Inject adversarial triple-quotes, trailing backslash, and pywinauto SendKeys modifiers into label
@@ -440,7 +437,7 @@ test('Inversion #11: Desktop bridge Python script uses Base64 (immune to triple-
 });
 
 test('Inversion #12: OPC UA security mismatch, event trigger validation, transpile gate, and dynamic tool count', async () => {
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
 
   // OPC UA mismatch rejected
   const badOpc = await invokeHaiwellTool(
@@ -523,7 +520,7 @@ test('Production MCP #13: Tool annotations, SHA-256 catalog hash, scoped profile
   assert.match(hashA, /^[a-f0-9]{64}$/);
 
   // IdempotencyKey prevents duplicate mutations on agent retry storms
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
   const rev0 = store.getProject('prj_chiller_plant_01').revision;
   const first = await invokeHaiwellTool(
     'haiwell_tag_read_write',
@@ -574,20 +571,14 @@ test('Production MCP #13: Tool annotations, SHA-256 catalog hash, scoped profile
 
 test('Production MCP #14: HTTP Bearer auth, Origin DNS-rebinding guard, scoped ?profile=core, structuredContent, and rate limiting', async () => {
   const { createApp } = await import('../../server');
-  const store = makeStore();
+  const store = new HaiwellProjectStore();
   const app = createApp(store, {
     authToken: 'super-secret-agent-token',
     allowedOrigins: ['https://trusted-ide.local'],
     rateLimitPerMin: 25,
   });
 
-  const server = await new Promise<import('node:http').Server>((resolve) => {
-    const s = app.listen(0, '127.0.0.1', () => resolve(s));
-  });
-
-  try {
-    const addr = server.address() as import('node:net').AddressInfo;
-    const base = `http://127.0.0.1:${addr.port}`;
+  await withTestHttpServer(app, async (base) => {
 
     // Health remains accessible without auth and includes X-Request-Id
     const health = await fetch(`${base}/api/health`);
@@ -663,7 +654,5 @@ test('Production MCP #14: HTTP Bearer auth, Origin DNS-rebinding guard, scoped ?
       }
     }
     assert.equal(got429, true, 'Expected token-bucket rate limiter to return HTTP 429');
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
+  });
 });

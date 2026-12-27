@@ -257,7 +257,7 @@ export function hasOwnTag(project: HaiwellProject, tagName: string): boolean {
   return Object.prototype.hasOwnProperty.call(project.tags, tagName);
 }
 
-function stripPrototypeKeysDeep(val: unknown): unknown {
+export function stripPrototypeKeysDeep(val: unknown): unknown {
   if (Array.isArray(val)) {
     return val.map(stripPrototypeKeysDeep);
   }
@@ -341,7 +341,45 @@ const SAFE_SVG_TAGS = new Set([
   'fegaussianblur', 'feoffset', 'feblend', 'fedropshadow', 'fecolormatrix',
 ]);
 
-function decodeXmlEntities(raw: string): string {
+export function asRecord(v: unknown): Record<string, unknown> | undefined {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+}
+
+export function slugifyId(raw: string, fallback: string, maxLen = 48, minLen = 1): string {
+  const slug = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, maxLen);
+  return slug.length >= minLen ? slug : fallback;
+}
+
+export function escapeXml(value: unknown, stripControlChars = true): string {
+  if (value === null || value === undefined) return '';
+  let text = String(value);
+  if (stripControlChars) {
+    text = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+  }
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export function decodeXmlEntities(raw: string, strict = false): string {
+  if (strict) {
+    return raw
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+      .replace(/&#([0-9]+);/g, (_, d: string) => String.fromCodePoint(parseInt(d, 10)))
+      .replace(/&amp;/g, '&');
+  }
   return raw
     .replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
     .replace(/&#([0-9]+);?/g, (_, d: string) => String.fromCodePoint(parseInt(d, 10)))

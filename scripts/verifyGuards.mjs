@@ -140,12 +140,13 @@ check(
 const serverTs = readUtf8('server.ts');
 const routeMatches = [...serverTs.matchAll(/app\.(get|post|put|patch|delete)\(\s*'([^']+)'/g)];
 const expressRoutes = [
-  ...new Set(
-    routeMatches.map((m) => ({
-      method: m[1].toLowerCase(),
-      path: m[2].replace(/:([a-zA-Z0-9_]+)/g, '{$1}'),
-    }))
-  ),
+  ...new Map(
+    routeMatches.map((m) => {
+      const method = m[1].toLowerCase();
+      const routePath = m[2].replace(/:([a-zA-Z0-9_]+)/g, '{$1}');
+      return [`${method} ${routePath}`, { method, path: routePath }];
+    })
+  ).values(),
 ];
 const openApiStart = serverTs.indexOf("app.get('/openapi.json'");
 const openApiBlock =

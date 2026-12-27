@@ -162,7 +162,6 @@ export interface Iec61131Pou {
   name: string;
   language: 'ST' | 'LD' | 'FBD';
   pouType: 'PROGRAM' | 'FUNCTION_BLOCK' | 'FUNCTION';
-  returnType?: string;
   source: string;
   boundTags: string[];
   validatedAt: string;
@@ -374,7 +373,6 @@ export interface MqttConfig {
   cleanSession: boolean;
   tlsEnabled: boolean;
   sslBits: 128 | 256;
-  username?: string;
   lwtTopic?: string;
   lwtPayload?: string;
   proxyEnabled: boolean;

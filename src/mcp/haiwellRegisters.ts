@@ -201,6 +201,32 @@ export interface InvalidHaiwellAddress {
   hint: string;
 }
 
+export type ModbusArea = 'COIL' | 'DI' | 'IR' | 'HR';
+
+export function computeModbus1Based(area: ModbusArea, offset0Based: number): number {
+  const extended = offset0Based >= 9999;
+  const prefix =
+    area === 'COIL'
+      ? 1
+      : area === 'DI'
+        ? extended
+          ? 100001
+          : 10001
+        : area === 'IR'
+          ? extended
+            ? 300001
+            : 30001
+          : extended
+            ? 400001
+            : 40001;
+  return prefix + offset0Based;
+}
+
+export function formatModbus1Based(area: ModbusArea, offset0Based: number): string {
+  const extended = offset0Based >= 9999;
+  return String(computeModbus1Based(area, offset0Based)).padStart(extended ? 6 : 5, '0');
+}
+
 const REGISTER_REGEX = /^(AI|AQ|TV|CV|SV|X|Y|M|T|C|S|V)(\d+)(?:\.(\d+))?$/i;
 
 export function parseHaiwellRegister(address: string): ParsedHaiwellAddress | InvalidHaiwellAddress {
@@ -250,7 +276,7 @@ export function parseHaiwellRegister(address: string): ParsedHaiwellAddress | In
 
   const modbusOffset0Based = spec.modbusDecBase + index;
   const modbusHexAddress = `0x${modbusOffset0Based.toString(16).toUpperCase().padStart(4, '0')}`;
-  const modbusArea: 'COIL' | 'DI' | 'IR' | 'HR' =
+  const modbusArea: ModbusArea =
     spec.oneBasedPrefix === 1
       ? 'COIL'
       : spec.oneBasedPrefix === 10001
@@ -258,18 +284,8 @@ export function parseHaiwellRegister(address: string): ParsedHaiwellAddress | In
         : spec.oneBasedPrefix === 30001
           ? 'IR'
           : 'HR';
-  const extended = modbusOffset0Based >= 9999;
-  const effective1BasedPrefix = extended
-    ? modbusArea === 'COIL'
-      ? 1
-      : modbusArea === 'DI'
-        ? 100001
-        : modbusArea === 'IR'
-          ? 300001
-          : 400001
-    : spec.oneBasedPrefix;
-  const modbusAddress1Based = effective1BasedPrefix + modbusOffset0Based;
-  const modbusAddressFormatted = String(modbusAddress1Based).padStart(extended ? 6 : 5, '0');
+  const modbusAddress1Based = computeModbus1Based(modbusArea, modbusOffset0Based);
+  const modbusAddressFormatted = formatModbus1Based(modbusArea, modbusOffset0Based);
   const effectiveKind: 'BIT' | 'WORD' = bitOffset !== undefined ? 'BIT' : spec.kind;
 
   let iecDirectAddress: string;

@@ -34,6 +34,24 @@ function makeTag(
   };
 }
 
+function validateAndRender(
+  label: string,
+  filename: string,
+  screen: ReturnType<typeof instantiateHmiTemplate>,
+  tags: Record<string, TagDefinition>,
+  knownScreenIds: string[]
+): { filename: string; svg: string } {
+  const validation = validateHmiScreen(screen, tags, {
+    knownScreenIds: new Set(knownScreenIds),
+  });
+  if (!validation.valid) {
+    throw new Error(
+      `${label} showcase failed spatial validation: collisions=${validation.collisions.length}, outOfBounds=${validation.outOfBounds.join(',')}, unresolved=${validation.unresolvedTags.join(',')}`
+    );
+  }
+  return { filename, svg: renderScreenToSvg(screen, tags) };
+}
+
 function buildChillerPlantShowcase(): { filename: string; svg: string } {
   const tags: Record<string, TagDefinition> = {
     Chiller_Start_Cmd: makeTag('Chiller_Start_Cmd', 'BOOL', true, { address: 'M0' }),
@@ -130,24 +148,12 @@ function buildChillerPlantShowcase(): { filename: string; svg: string } {
     ],
   });
 
-  const validation = validateHmiScreen(screen, tags, {
-    knownScreenIds: new Set([
-      'Chiller_Plant_Overview',
-      'Hydraulics_PID',
-      'Thermal_Trends',
-      'Alarm_Summary',
-    ]),
-  });
-  if (!validation.valid) {
-    throw new Error(
-      `Chiller showcase failed spatial validation: collisions=${validation.collisions.length}, outOfBounds=${validation.outOfBounds.join(',')}, unresolved=${validation.unresolvedTags.join(',')}`
-    );
-  }
-
-  return {
-    filename: 'chiller-plant-isa101.svg',
-    svg: renderScreenToSvg(screen, tags),
-  };
+  return validateAndRender('Chiller', 'chiller-plant-isa101.svg', screen, tags, [
+    'Chiller_Plant_Overview',
+    'Hydraulics_PID',
+    'Thermal_Trends',
+    'Alarm_Summary',
+  ]);
 }
 
 function buildPackingLineShowcase(): { filename: string; svg: string } {
@@ -245,24 +251,12 @@ function buildPackingLineShowcase(): { filename: string; svg: string } {
     ],
   });
 
-  const validation = validateHmiScreen(screen, tags, {
-    knownScreenIds: new Set([
-      'Assembly_Line_Flow',
-      'Station_01_IO',
-      'Station_02_IO',
-      'Line_Alarms',
-    ]),
-  });
-  if (!validation.valid) {
-    throw new Error(
-      `Packing line showcase failed spatial validation: collisions=${validation.collisions.length}, outOfBounds=${validation.outOfBounds.join(',')}, unresolved=${validation.unresolvedTags.join(',')}`
-    );
-  }
-
-  return {
-    filename: 'packing-line-discrete.svg',
-    svg: renderScreenToSvg(screen, tags),
-  };
+  return validateAndRender('Packing line', 'packing-line-discrete.svg', screen, tags, [
+    'Assembly_Line_Flow',
+    'Station_01_IO',
+    'Station_02_IO',
+    'Line_Alarms',
+  ]);
 }
 
 const outDir = path.resolve(process.cwd(), 'docs/showcase');

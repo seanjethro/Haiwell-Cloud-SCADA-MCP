@@ -4,7 +4,7 @@ Thank you for helping improve industrial automation tooling for Haiwell Cloud SC
 
 ## Repository Layout
 
-- `src/mcp/tools/` — Modular 75-tool registry split by engineering domain:
+- `src/mcp/tools/` — Modular 76-tool registry split by engineering domain:
   - `shared.ts` — `defineTool()`, `ToolExecutionMode` registry (`LIVE_HARDWARE` / `FILE_COMPILER` / `OFFLINE_WORKSPACE`), shared Zod helpers, and argument normalization.
   - `projectPlcLogicTools.ts` — Project lifecycle, tags, devices, IEC 61131-3 ST, Haiwell ES5 scripts, PLC scan simulation, and FAT suites.
   - `hmiTools.ts` — ISA-101 HMI templates, P&ID compiler, design auditor, spatial verifier, SVG renderer, and `.hwExport` export.
@@ -23,12 +23,13 @@ Thank you for helping improve industrial automation tooling for Haiwell Cloud SC
    - `FILE_COMPILER` if it reads, audits, compiles, or writes real Haiwell artifacts (`.hwdev`, `.hwExport`, IEC ST, ES5 JS, ISA-101 SVG, release bundles).
    - `OFFLINE_WORKSPACE` if it operates inside the in-memory digital twin workspace.
 3. Preserve fail-closed OT security boundaries: live PLC writes and hardware deployments must never bypass allowlists or human approval gates.
-4. Keep `SKILL.md`, `server.json`, `package.json`, and `src/mcp/version.ts` synchronized on version bumps.
+4. Keep `package.json`, `server.json`, `mcpb/manifest.json`, `src/mcp/version.ts`, `SKILL.md`, `skills/haiwell-scada/SKILL.md`, `README.md`, and `README.zh-CN.md` synchronized on version bumps.
 
 ## Local Verification
 
 ```bash
 npm run lint
+npm run verify:guards
 npm run build
 npm test
 node dist/cli.js --version

@@ -9,40 +9,17 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createApp } from '../../server';
 import { ArtifactStore } from './artifactStore';
-import { createHaiwellMcpServer } from './createMcpServer';
 import { GATEWAY_TOOL_NAMES, screenCodeModeSource } from './gatewayEngine';
 import { HaiwellProjectStore } from './projectStore';
+import { connectTestMcp, withTestHttpServer } from './testHelpers';
 import { HAIWELL_TOOLS, invokeHaiwellTool } from './toolRegistry';
-
-async function connectMcp(
-  store: HaiwellProjectStore,
-  profile?: 'gateway' | 'all' | 'core' | 'hmi' | 'plc' | 'iiot',
-  artifactStore = new ArtifactStore()
-) {
-  const server = createHaiwellMcpServer(store, profile, artifactStore);
-  const client = new Client({ name: 'token-opt-test-client', version: '1.0.0' });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  return {
-    client,
-    server,
-    artifactStore,
-    async close() {
-      await Promise.all([client.close(), server.close()]);
-    },
-  };
-}
 
 test('Token Opt #1: Default gateway profile exposes 3 meta-tools (< 1,500 wire tokens, >= 95% reduction vs 40,732 baseline) and direct profile=all strips outputSchema bloat', async () => {
   const store = new HaiwellProjectStore();
-  const gw = await connectMcp(store); // defaults to 'gateway'
-  const directAll = await connectMcp(store, 'all');
+  const gw = await connectTestMcp(store, undefined, new ArtifactStore(), 'token-opt-test-client'); // defaults to 'gateway'
+  const directAll = await connectTestMcp(store, 'all', new ArtifactStore(), 'token-opt-test-client');
 
   try {
     const gwList = await gw.client.listTools();
@@ -89,7 +66,7 @@ test('Token Opt #1: Default gateway profile exposes 3 meta-tools (< 1,500 wire t
 
 test('Token Opt #2: haiwell_discover supports domain listing, keyword search, 3-tier lazy hydration, and pagination', async () => {
   const store = new HaiwellProjectStore();
-  const gw = await connectMcp(store);
+  const gw = await connectTestMcp(store);
 
   try {
     // 1. List all 15 domains
@@ -153,7 +130,7 @@ test('Token Opt #2: haiwell_discover supports domain listing, keyword search, 3-
 test('Token Opt #3: Artifact spillover shrinks .hwExport XML > 98% (< 500 tokens), preserves lossless MCP resource read, supports inline:true & field projection', async () => {
   const store = new HaiwellProjectStore();
   const artifacts = new ArtifactStore();
-  const gw = await connectMcp(store, 'gateway', artifacts);
+  const gw = await connectTestMcp(store, 'gateway', artifacts);
 
   try {
     // 1. Export .hwExport XML via gateway (default inline=false -> artifact receipt!)
@@ -274,7 +251,7 @@ test('Token Opt #3: Artifact spillover shrinks .hwExport XML > 98% (< 500 tokens
 
 test('Token Opt #4: haiwell_execute mode="pipeline" chains multi-step factory workflow in 1 turn and blocks prototype/recursive abuse', async () => {
   const store = new HaiwellProjectStore();
-  const gw = await connectMcp(store);
+  const gw = await connectTestMcp(store);
 
   try {
     // Multi-step workflow in a single tool call: create project -> add device -> add tag -> audit safety
@@ -372,7 +349,7 @@ test('Token Opt #4: haiwell_execute mode="pipeline" chains multi-step factory wo
 
 test('Token Opt #5: haiwell_execute mode="code" runs loops/branching in 1 turn, blocks VM escapes (including computed constructor), and preserves OT HumanApprovalGate', async () => {
   const store = new HaiwellProjectStore();
-  const gw = await connectMcp(store);
+  const gw = await connectTestMcp(store);
 
   try {
     // 1. Legitimate multi-step Code Mode workflow with search + loop + conditional filtering
@@ -532,12 +509,7 @@ test('Token Opt #6: ArtifactStore LRU/TTL eviction + Express GET /api/artifacts/
     authToken: 'artifact-secret-token',
     artifactStore: artifacts,
   });
-  const httpServer = http.createServer(app);
-  await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
-  const { port } = httpServer.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${port}`;
-
-  try {
+  await withTestHttpServer(app, async (baseUrl) => {
     // Unauthenticated request -> 401 and NO wildcard CORS
     const unauth = await fetch(`${baseUrl}/api/artifacts/${receipt.artifactId}`);
     assert.equal(unauth.status, 401);
@@ -597,7 +569,5 @@ test('Token Opt #6: ArtifactStore LRU/TTL eviction + Express GET /api/artifacts/
     const compactCatData = compactCat.data as { count: number; pagination: { hasMore: boolean } };
     assert.equal(compactCatData.count, 3);
     assert.equal(compactCatData.pagination.hasMore, true);
-  } finally {
-    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
-  }
+  });
 });

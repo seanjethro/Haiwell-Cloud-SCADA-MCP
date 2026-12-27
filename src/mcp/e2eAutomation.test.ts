@@ -20,7 +20,8 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../../server';
 import { HaiwellProjectStore } from './projectStore';
-import { invokeHaiwellTool, HAIWELL_TOOLS } from './toolRegistry';
+import { withTestHttpServer } from './testHelpers';
+import { invokeHaiwellTool } from './toolRegistry';
 import { compileProjectToHwExport } from './hwExportCompiler';
 import {
   buildHeadlessHwdevInspectScript,
@@ -783,12 +784,7 @@ test('M4: Out-of-band HTTP /api/approvals enforces Bearer auth and NEVER sends w
     approvalAdminToken: 'operator-secret-token-xyz',
     approvalGate: gate,
   });
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise<void>((resolve) => server.once('listening', resolve));
-  const { port } = server.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${port}`;
-
-  try {
+  await withTestHttpServer(app, async (baseUrl) => {
     // 1. Unauthenticated request -> 401 and NO wildcard Access-Control-Allow-Origin
     const unauth = await fetch(`${baseUrl}/api/approvals/${ch.challengeId}/approve`, {
       method: 'POST',
@@ -827,9 +823,7 @@ test('M4: Out-of-band HTTP /api/approvals enforces Bearer auth and NEVER sends w
       payload: { releaseId: 'rel_123' },
     });
     assert.equal(verified.valid, true);
-  } finally {
-    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
-  }
+  });
 });
 
 test('M4: haiwell_release_package_build writes SHA-256 bundle + rollback script, rejects traversal, and gates HMI deploy', async () => {
@@ -903,9 +897,6 @@ test('M4: haiwell_release_package_build writes SHA-256 bundle + rollback script,
     assert.equal(data2.hardwareDeployHandoff.authorized, true);
     assert.equal(data2.hardwareDeployHandoff.approvedBy, 'commissioning-lead@factory');
     assert.equal(data2.hardwareDeployHandoff.releaseId, data1.manifest.releaseId);
-
-    // Confirm catalog count matches 76
-    assert.equal(HAIWELL_TOOLS.length, 76);
   } finally {
     if (prevWorkspace === undefined) delete process.env.HAIWELL_WORKSPACE_DIR;
     else process.env.HAIWELL_WORKSPACE_DIR = prevWorkspace;

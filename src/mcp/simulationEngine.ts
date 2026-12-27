@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import { applyLinearScaling } from './plcAddressing';
 import { transpileStToHaiwellJs } from './iec61131';
 import { validateHaiwellScript } from './scriptAnalyzer';
+import { getOwnTag, hasOwnTag } from './tools/shared';
 import type { ActiveAlarmEvent, AlarmDefinition, HaiwellProject, TagDefinition } from './types';
 
 function toNumeric(val: number | boolean | string): number {
@@ -121,8 +122,6 @@ export function evaluateProjectAlarms(
   const newlyTriggered: ActiveAlarmEvent[] = [];
   const cleared: ActiveAlarmEvent[] = [];
 
-  const hasOwnTag = (name: string) => Object.prototype.hasOwnProperty.call(project.tags, name);
-
   for (const alm of project.alarms) {
     if (!alm.enabled) {
       delayState.delete(alm.id);
@@ -134,7 +133,7 @@ export function evaluateProjectAlarms(
       delayState.delete(alm.id);
     }
 
-    const tag = hasOwnTag(alm.tagName) ? project.tags[alm.tagName] : undefined;
+    const tag = getOwnTag(project, alm.tagName);
     if (!tag) continue;
 
     const cur = toNumeric(tag.currentValue);
@@ -239,27 +238,22 @@ export interface SimulationStepInput {
 }
 
 function resolveTagByFullName(project: HaiwellProject, rawName: string): TagDefinition | undefined {
-  if (Object.prototype.hasOwnProperty.call(project.tags, rawName)) {
-    return project.tags[rawName];
-  }
+  const exact = getOwnTag(project, rawName);
+  if (exact) return exact;
   const dotIdx = rawName.indexOf('.');
   if (dotIdx > 0) {
-    const bare = rawName.slice(dotIdx + 1);
-    if (Object.prototype.hasOwnProperty.call(project.tags, bare)) {
-      return project.tags[bare];
-    }
+    return getOwnTag(project, rawName.slice(dotIdx + 1));
   }
   return undefined;
 }
 
 function resolveEStopTag(project: HaiwellProject, explicitName?: string): TagDefinition | undefined {
-  const hasOwn = (name: string) => Object.prototype.hasOwnProperty.call(project.tags, name);
-  if (explicitName && hasOwn(explicitName)) {
-    return project.tags[explicitName];
+  if (explicitName) {
+    const explicit = getOwnTag(project, explicitName);
+    if (explicit) return explicit;
   }
-  if (hasOwn('EStop_OK')) {
-    return project.tags['EStop_OK'];
-  }
+  const defaultEStop = getOwnTag(project, 'EStop_OK');
+  if (defaultEStop) return defaultEStop;
   return Object.values(project.tags).find(
     (t) =>
       t.safetyClass === 'SIL3' &&
@@ -402,13 +396,13 @@ const VM_MEMBRANE_BOOTSTRAP = `'use strict';
     });
     Object.freeze(commonApi);
 
+    var scanMs = Number(cfg.scanIntervalMs) || 1000;
     defineImmutable(globalObj, 'Variable', variableApi);
     defineImmutable(globalObj, 'Tag', tagApi);
     defineImmutable(globalObj, 'Common', commonApi);
     defineImmutable(globalObj, '__fbState', fbStore);
     defineImmutable(globalObj, '__haiwellFbStore', fbStore);
-    defineImmutable(globalObj, '__SCAN_MS', Number(cfg.scanIntervalMs) || 1000);
-    defineImmutable(globalObj, '__haiwellCyclicMs', Number(cfg.scanIntervalMs) || 1000);
+    defineImmutable(globalObj, '__SCAN_MS', scanMs);
 
     var tagNames = cfg.tagNames || [];
     for (var ti = 0; ti < tagNames.length; ti++) {
@@ -487,8 +481,6 @@ function createSandboxedContext(
       if (tag.currentValue !== coerced) {
         tag.currentValue = coerced;
         onTagWrite?.(tag.name);
-      } else {
-        tag.currentValue = coerced;
       }
       tag.quality = 'SIMULATED';
       tag.updatedAt = new Date().toISOString();
@@ -566,12 +558,23 @@ interface PersistentSimState {
 
 const simProjectStateMap = new WeakMap<HaiwellProject, PersistentSimState>();
 
+function createEmptySimState(): PersistentSimState {
+  return {
+    fbState: Object.create(null) as Record<string, Record<string, unknown>>,
+    delayState: new Map(),
+    simTimeMs: Date.now(),
+    cyclicAccumMs: new Map(),
+    startupRan: new Set(),
+    firedOnceEvents: new Set(),
+    pendingTagChanges: new Set(),
+  };
+}
+
 export function runSimulationSteps(project: HaiwellProject, input: SimulationStepInput) {
   const steps = Math.max(1, Math.min(input.steps ?? 1, 50));
   const scanIntervalMs = Math.max(50, Math.min(input.scanIntervalMs ?? 1000, 60000));
-  const hasOwnTag = (name: string) => Object.prototype.hasOwnProperty.call(project.tags, name);
 
-  if (input.eStopTagName && !hasOwnTag(input.eStopTagName)) {
+  if (input.eStopTagName && !hasOwnTag(project, input.eStopTagName)) {
     throw new Error(`Explicit eStopTagName "${input.eStopTagName}" does not exist in project tags.`);
   }
 
@@ -579,28 +582,12 @@ export function runSimulationSteps(project: HaiwellProject, input: SimulationSte
   if (input.persistState) {
     let existing = simProjectStateMap.get(project);
     if (!existing) {
-      existing = {
-        fbState: Object.create(null) as Record<string, Record<string, unknown>>,
-        delayState: new Map(),
-        simTimeMs: Date.now(),
-        cyclicAccumMs: new Map(),
-        startupRan: new Set(),
-        firedOnceEvents: new Set(),
-        pendingTagChanges: new Set(),
-      };
+      existing = createEmptySimState();
       simProjectStateMap.set(project, existing);
     }
     simState = existing;
   } else {
-    simState = {
-      fbState: Object.create(null) as Record<string, Record<string, unknown>>,
-      delayState: new Map(),
-      simTimeMs: Date.now(),
-      cyclicAccumMs: new Map(),
-      startupRan: new Set(),
-      firedOnceEvents: new Set(),
-      pendingTagChanges: new Set(),
-    };
+    simState = createEmptySimState();
   }
 
   // Pre-compile saved ST POUs once before running N scan cycles
@@ -685,6 +672,14 @@ export function runSimulationSteps(project: HaiwellProject, input: SimulationSte
 
   let recordingPostStep5Changes = false;
   const nextPendingTagChanges = new Set<string>();
+  const writeSimTag = (tagName: string, rawVal: unknown) => {
+    const targetTag = getOwnTag(project, tagName);
+    if (!targetTag || targetTag.access === 'RO') return;
+    const nextVal = coerceTagWriteValue(targetTag, rawVal);
+    if (targetTag.currentValue !== nextVal) nextPendingTagChanges.add(targetTag.name);
+    targetTag.currentValue = nextVal;
+    targetTag.updatedAt = new Date(simState.simTimeMs).toISOString();
+  };
   const { context: vmContext, syncFbStateToHost } = createSandboxedContext(
     project,
     simState.fbState,
@@ -756,7 +751,7 @@ export function runSimulationSteps(project: HaiwellProject, input: SimulationSte
     // 1. Apply raw ADC injections with linear scaling on step 1
     if (s === 1 && input.injectRawAdcValues) {
       for (const [tagName, rawVal] of Object.entries(input.injectRawAdcValues)) {
-        const tag = hasOwnTag(tagName) ? project.tags[tagName] : undefined;
+        const tag = getOwnTag(project, tagName);
         if (!tag) continue;
         tag.previousValue = tag.currentValue;
         tag.currentValue = tag.scaling ? applyLinearScaling(rawVal, tag.scaling) : rawVal;
@@ -768,7 +763,7 @@ export function runSimulationSteps(project: HaiwellProject, input: SimulationSte
     // 2. Apply direct tag injections on step 1 with type coercion
     if (s === 1 && input.injectTagValues) {
       for (const [tagName, val] of Object.entries(input.injectTagValues)) {
-        const tag = hasOwnTag(tagName) ? project.tags[tagName] : undefined;
+        const tag = getOwnTag(project, tagName);
         if (!tag) continue;
         tag.previousValue = tag.currentValue;
         tag.currentValue = coerceTagWriteValue(tag, val);
@@ -808,11 +803,13 @@ export function runSimulationSteps(project: HaiwellProject, input: SimulationSte
         } else {
           simState.cyclicAccumMs.set(scr.name, accum);
         }
-      } else if (scr.trigger === 'TAG_CHANGE' && scr.triggerTag && hasOwnTag(scr.triggerTag)) {
-        const t = project.tags[scr.triggerTag];
-        shouldRun =
-          (t.previousValue !== undefined && t.previousValue !== t.currentValue) ||
-          simState.pendingTagChanges.has(scr.triggerTag);
+      } else if (scr.trigger === 'TAG_CHANGE' && scr.triggerTag) {
+        const t = getOwnTag(project, scr.triggerTag);
+        shouldRun = Boolean(
+          t &&
+            ((t.previousValue !== undefined && t.previousValue !== t.currentValue) ||
+              simState.pendingTagChanges.has(scr.triggerTag))
+        );
       }
       if (!shouldRun) continue;
       try {
@@ -831,10 +828,9 @@ export function runSimulationSteps(project: HaiwellProject, input: SimulationSte
     const triggeredEvents: string[] = [];
     for (const rule of project.eventTriggers) {
       if (!rule.enabled) continue;
-      const mode = (rule as { executionMode?: string }).executionMode;
-      const isRunOnce = mode === 'RUN_ONCE' || mode === 'ONCE';
+      const isRunOnce = rule.executionMode === 'RUN_ONCE';
       if (isRunOnce && simState.firedOnceEvents.has(rule.id)) continue;
-      const src = hasOwnTag(rule.sourceTag) ? project.tags[rule.sourceTag] : undefined;
+      const src = getOwnTag(project, rule.sourceTag);
       if (!src) continue;
       const cur = toNumeric(src.currentValue);
       const prev = src.previousValue !== undefined ? toNumeric(src.previousValue) : cur;
@@ -858,13 +854,7 @@ export function runSimulationSteps(project: HaiwellProject, input: SimulationSte
         if (isRunOnce) simState.firedOnceEvents.add(rule.id);
         triggeredEvents.push(`${rule.id}:${rule.actionType}->${rule.targetId}`);
         if (rule.actionType === 'WRITE_TAG' && rule.actionValue !== undefined) {
-          const targetTag = hasOwnTag(rule.targetId) ? project.tags[rule.targetId] : undefined;
-          if (targetTag && targetTag.access !== 'RO') {
-            const nextVal = coerceTagWriteValue(targetTag, rule.actionValue);
-            if (targetTag.currentValue !== nextVal) nextPendingTagChanges.add(targetTag.name);
-            targetTag.currentValue = nextVal;
-            targetTag.updatedAt = new Date(simState.simTimeMs).toISOString();
-          }
+          writeSimTag(rule.targetId, rule.actionValue);
         } else if (rule.actionType === 'RUN_SCRIPT') {
           const targetScript = compiledScriptByKey.get(rule.targetId);
           if (targetScript) {
@@ -883,13 +873,7 @@ export function runSimulationSteps(project: HaiwellProject, input: SimulationSte
           const rec = (recId ? recipe?.records.find((r) => r.recordId === recId) : undefined) ?? recipe?.records[0];
           if (rec) {
             for (const [k, v] of Object.entries(rec.values)) {
-              const targetTag = hasOwnTag(k) ? project.tags[k] : undefined;
-              if (targetTag && targetTag.access !== 'RO') {
-                const nextVal = coerceTagWriteValue(targetTag, v);
-                if (targetTag.currentValue !== nextVal) nextPendingTagChanges.add(targetTag.name);
-                targetTag.currentValue = nextVal;
-                targetTag.updatedAt = new Date(simState.simTimeMs).toISOString();
-              }
+              writeSimTag(k, v);
             }
           }
         }

@@ -25,15 +25,10 @@ import {
   readHaiwellResource,
 } from './resourcesAndPrompts';
 import { SERVER_VERSION } from './version';
+import { decodeXmlEntities } from './tools/shared';
 import type { HmiScreen } from './types';
 
-function unescapeXml(xml: string): string {
-  return xml
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
-}
+const unescapeXml = (xml: string) => decodeXmlEntities(xml, true);
 
 test('hmiDesignSystem: WCAG contrast math, surface inheritance & readable foreground selection', () => {
   assert.ok(contrastRatio('#FFFFFF', '#0F172A') > 15);

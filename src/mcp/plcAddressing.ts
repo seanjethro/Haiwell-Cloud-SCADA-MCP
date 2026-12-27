@@ -5,7 +5,13 @@
  * Omron FINS, Allen-Bradley EIP, Delta/Schneider Modbus, and BACnet/IP.
  */
 
-import { HAIWELL_REGISTER_MAP, parseHaiwellRegister } from './haiwellRegisters';
+import {
+  computeModbus1Based,
+  formatModbus1Based,
+  HAIWELL_REGISTER_MAP,
+  parseHaiwellRegister,
+  type ModbusArea,
+} from './haiwellRegisters';
 import type { PlcDriverProtocol, TagDataType, TagDefinition, TagScaling } from './types';
 
 export interface ValidatedPlcAddress {
@@ -107,28 +113,124 @@ export function getByteWidthForType(dataType: TagDataType, wordSpanOverride?: nu
   }
 }
 
-function computeModbus1Based(area: 'COIL' | 'DI' | 'IR' | 'HR', offset0Based: number): number {
-  const extended = offset0Based >= 9999;
-  const prefix =
-    area === 'COIL'
-      ? 1
-      : area === 'DI'
-        ? extended
-          ? 100001
-          : 10001
-        : area === 'IR'
-          ? extended
-            ? 300001
-            : 30001
-          : extended
-            ? 400001
-            : 40001;
-  return prefix + offset0Based;
+function invalidAddr(
+  protocol: PlcDriverProtocol,
+  input: string,
+  error: string,
+  hint: string
+): InvalidPlcAddress {
+  return { valid: false, protocol, input, error, hint };
 }
 
-function formatModbus1Based(area: 'COIL' | 'DI' | 'IR' | 'HR', offset0Based: number): string {
-  const extended = offset0Based >= 9999;
-  return String(computeModbus1Based(area, offset0Based)).padStart(extended ? 6 : 5, '0');
+function validateBitSlice(
+  protocol: PlcDriverProtocol,
+  rawAddress: string,
+  label: string,
+  bitStr: string | undefined,
+  isBitOnlyArea: boolean,
+  hintRange = `${label}.0 through ${label}.15.`
+): { ok: true; bit: number | undefined } | { ok: false; error: InvalidPlcAddress } {
+  if (bitStr === undefined) return { ok: true, bit: undefined };
+  const bit = Number.parseInt(bitStr, 10);
+  if (isBitOnlyArea) {
+    return {
+      ok: false,
+      error: invalidAddr(
+        protocol,
+        rawAddress,
+        `Bit register ${label} cannot have a bit suffix .${bitStr}.`,
+        `Use ${label} directly.`
+      ),
+    };
+  }
+  if (bit < 0 || bit > 15) {
+    return {
+      ok: false,
+      error: invalidAddr(
+        protocol,
+        rawAddress,
+        `Word bit offset .${bit} out of range (0..15).`,
+        `Use ${hintRange}`
+      ),
+    };
+  }
+  return { ok: true, bit };
+}
+
+function buildModbusResult(params: {
+  protocol: PlcDriverProtocol;
+  area: ModbusArea;
+  space?: string;
+  offset: number;
+  normalized: string;
+  bit: number | undefined;
+  readOnly: boolean;
+  isBitArea: boolean;
+  maxAddressIndex?: number;
+  modbusAddress1Based?: number;
+  modbusAddressFormatted?: string;
+}): ValidatedPlcAddress {
+  const space = params.space ?? `MODBUS_${params.area}`;
+  const isBit = params.isBitArea || params.bit !== undefined;
+  return {
+    valid: true,
+    protocol: params.protocol,
+    normalized: params.normalized,
+    canonicalKey:
+      params.bit !== undefined ? `${space}:${params.offset}.${params.bit}` : `${space}:${params.offset}`,
+    kind: isBit ? 'BIT' : 'WORD',
+    readOnly: params.readOnly,
+    modbusArea: params.area,
+    modbusOffset0Based: params.offset,
+    modbusAddress1Based: params.modbusAddress1Based ?? computeModbus1Based(params.area, params.offset),
+    modbusAddressFormatted: params.modbusAddressFormatted ?? formatModbus1Based(params.area, params.offset),
+    maxAddressIndex: params.maxAddressIndex ?? 65535,
+    wordAddressKey: !isBit ? { space, startIndex: params.offset } : undefined,
+    enclosingWordSlot:
+      params.bit !== undefined
+        ? { space, index: params.offset, unit: 'WORD', bitOffset: params.bit }
+        : undefined,
+  };
+}
+
+function parseInternalWordAddress(
+  protocol: PlcDriverProtocol,
+  rawAddress: string,
+  upper: string
+): ValidatedPlcAddress | InvalidPlcAddress | null {
+  const m = /^W(\d+)(?:\.(\d{1,2}))?$/.exec(upper);
+  if (!m) return null;
+  const idx = Number.parseInt(m[1], 10);
+  if (idx < 0 || idx > 65535) {
+    return invalidAddr(protocol, rawAddress, `Internal word offset W${idx} out of range (0..65535).`, 'Use W0..W65535.');
+  }
+  const bitCheck = validateBitSlice(protocol, rawAddress, `W${idx}`, m[2], false, `W${idx}.0 through W${idx}.15.`);
+  if (!bitCheck.ok) return bitCheck.error;
+  const bit = bitCheck.bit;
+  return {
+    valid: true,
+    protocol,
+    normalized: bit !== undefined ? `W${idx}.${bit}` : `W${idx}`,
+    canonicalKey: bit !== undefined ? `HAIWELL_INTERNAL_W:${idx}.${bit}` : `HAIWELL_INTERNAL_W:${idx}`,
+    kind: bit !== undefined ? 'BIT' : 'WORD',
+    readOnly: false,
+    maxAddressIndex: 65535,
+    wordAddressKey: bit === undefined ? { space: 'HAIWELL_INTERNAL_W', startIndex: idx } : undefined,
+    enclosingWordSlot:
+      bit !== undefined ? { space: 'HAIWELL_INTERNAL_W', index: idx, unit: 'WORD', bitOffset: bit } : undefined,
+  };
+}
+
+function validateS7ByteOffset(
+  protocol: PlcDriverProtocol,
+  rawAddress: string,
+  byteOffset: number,
+  label = 'Siemens S7 byte offset'
+): InvalidPlcAddress | null {
+  if (byteOffset < 0 || byteOffset > 65535) {
+    return invalidAddr(protocol, rawAddress, `${label} ${byteOffset} out of range (0..65535).`, 'Use byte offset 0..65535.');
+  }
+  return null;
 }
 
 export function validatePlcAddress(
@@ -138,74 +240,27 @@ export function validatePlcAddress(
 ): ValidatedPlcAddress | InvalidPlcAddress {
   const trimmed = rawAddress.trim();
   if (!trimmed) {
-    return {
-      valid: false,
-      protocol,
-      input: rawAddress,
-      error: 'PLC address cannot be empty.',
-      hint: 'Provide a valid protocol-specific register address.',
-    };
+    return invalidAddr(protocol, rawAddress, 'PLC address cannot be empty.', 'Provide a valid protocol-specific register address.');
   }
 
-  // 1. Haiwell Native PLC (plus Haiwell HMI internal W0..W65535)
-  if (protocol === 'HAIWELL_PLC_TCP' || protocol === 'HAIWELL_PLC_RTU') {
-    const upper = trimmed.toUpperCase();
-    const internalWMatch = /^W(\d+)(?:\.(\d{1,2}))?$/.exec(upper);
-    if (internalWMatch) {
-      const idx = Number.parseInt(internalWMatch[1], 10);
-      const bitStr = internalWMatch[2];
-      if (idx < 0 || idx > 65535) {
-        return {
-          valid: false,
-          protocol,
-          input: rawAddress,
-          error: `Internal word offset W${idx} out of range (0..65535).`,
-          hint: 'Use W0..W65535.',
-        };
-      }
-      if (bitStr !== undefined) {
-        const bit = Number.parseInt(bitStr, 10);
-        if (bit < 0 || bit > 15) {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Word bit offset .${bit} out of range (0..15) for W${idx}.`,
-            hint: `Use W${idx}.0 through W${idx}.15.`,
-          };
-        }
-        return {
-          valid: true,
-          protocol,
-          normalized: `W${idx}.${bit}`,
-          canonicalKey: `HAIWELL_INTERNAL_W:${idx}.${bit}`,
-          kind: 'BIT',
-          readOnly: false,
-          maxAddressIndex: 65535,
-          enclosingWordSlot: { space: 'HAIWELL_INTERNAL_W', index: idx, unit: 'WORD', bitOffset: bit },
-        };
-      }
-      return {
-        valid: true,
-        protocol,
-        normalized: `W${idx}`,
-        canonicalKey: `HAIWELL_INTERNAL_W:${idx}`,
-        kind: 'WORD',
-        readOnly: false,
-        maxAddressIndex: 65535,
-        wordAddressKey: { space: 'HAIWELL_INTERNAL_W', startIndex: idx },
-      };
-    }
+  // Haiwell HMI/SCADA internal word memory (W0..W65535) shared by Haiwell Native & Modbus protocols
+  if (
+    protocol === 'HAIWELL_PLC_TCP' ||
+    protocol === 'HAIWELL_PLC_RTU' ||
+    protocol === 'MODBUS_TCP' ||
+    protocol === 'MODBUS_RTU' ||
+    protocol === 'DELTA_DVP_MODBUS' ||
+    protocol === 'SCHNEIDER_MODBUS'
+  ) {
+    const internalW = parseInternalWordAddress(protocol, rawAddress, trimmed.toUpperCase());
+    if (internalW) return internalW;
+  }
 
+  // 1. Haiwell Native PLC
+  if (protocol === 'HAIWELL_PLC_TCP' || protocol === 'HAIWELL_PLC_RTU') {
     const parsed = parseHaiwellRegister(trimmed);
     if (!parsed.valid) {
-      return {
-        valid: false,
-        protocol,
-        input: rawAddress,
-        error: parsed.error,
-        hint: parsed.hint,
-      };
+      return invalidAddr(protocol, rawAddress, parsed.error, parsed.hint);
     }
     const maxIndex = HAIWELL_REGISTER_MAP[parsed.area].maxIndex;
     const space = `HAIWELL_${parsed.area}`;
@@ -222,10 +277,7 @@ export function validatePlcAddress(
       modbusAddress1Based: parsed.modbusAddress1Based,
       modbusAddressFormatted: parsed.modbusAddressFormatted,
       maxAddressIndex: maxIndex,
-      wordAddressKey:
-        parsed.kind === 'WORD'
-          ? { space, startIndex: parsed.index }
-          : undefined,
+      wordAddressKey: parsed.kind === 'WORD' ? { space, startIndex: parsed.index } : undefined,
       enclosingWordSlot:
         parsed.bitOffset !== undefined
           ? { space, index: parsed.index, unit: 'WORD', bitOffset: parsed.bitOffset }
@@ -246,61 +298,23 @@ export function validatePlcAddress(
     // Typed form: COIL:0, DI:0, IR:0, HR:100, optional .0..15 on IR/HR
     const typedMatch = /^(COIL|DI|IR|HR):(\d+)(?:\.(\d{1,2}))?$/.exec(upper);
     if (typedMatch) {
-      const area = typedMatch[1] as 'COIL' | 'DI' | 'IR' | 'HR';
+      const area = typedMatch[1] as ModbusArea;
       const idx = Number.parseInt(typedMatch[2], 10);
-      const bitStr = typedMatch[3];
       if (idx < 0 || idx > 65535) {
-        return {
-          valid: false,
-          protocol,
-          input: rawAddress,
-          error: `Modbus offset ${idx} out of 16-bit range (0..65535).`,
-          hint: 'Use offset 0..65535.',
-        };
+        return invalidAddr(protocol, rawAddress, `Modbus offset ${idx} out of 16-bit range (0..65535).`, 'Use offset 0..65535.');
       }
       const isCoilOrDi = area === 'COIL' || area === 'DI';
-      let parsedBit: number | undefined;
-      if (bitStr !== undefined) {
-        const bit = Number.parseInt(bitStr, 10);
-        if (isCoilOrDi) {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Bit register ${area}:${idx} cannot have a bit suffix .${bitStr}.`,
-            hint: `Use ${area}:${idx} directly.`,
-          };
-        }
-        if (bit < 0 || bit > 15) {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Word bit offset .${bit} out of range (0..15).`,
-            hint: `Use ${area}:${idx}.0 through ${area}:${idx}.15.`,
-          };
-        }
-        parsedBit = bit;
-      }
-      const isBit = isCoilOrDi || parsedBit !== undefined;
-      const isRo = area === 'DI' || area === 'IR';
-      const space = `MODBUS_${area}`;
-      return {
-        valid: true,
+      const bitCheck = validateBitSlice(protocol, rawAddress, `${area}:${idx}`, typedMatch[3], isCoilOrDi);
+      if (!bitCheck.ok) return bitCheck.error;
+      return buildModbusResult({
         protocol,
-        normalized: parsedBit !== undefined ? `${area}:${idx}.${parsedBit}` : `${area}:${idx}`,
-        canonicalKey: parsedBit !== undefined ? `${space}:${idx}.${parsedBit}` : `${space}:${idx}`,
-        kind: isBit ? 'BIT' : 'WORD',
-        readOnly: isRo,
-        modbusArea: area,
-        modbusOffset0Based: idx,
-        modbusAddress1Based: computeModbus1Based(area, idx),
-        modbusAddressFormatted: formatModbus1Based(area, idx),
-        maxAddressIndex: 65535,
-        wordAddressKey: !isBit ? { space, startIndex: idx } : undefined,
-        enclosingWordSlot:
-          parsedBit !== undefined ? { space, index: idx, unit: 'WORD', bitOffset: parsedBit } : undefined,
-      };
+        area,
+        offset: idx,
+        normalized: bitCheck.bit !== undefined ? `${area}:${idx}.${bitCheck.bit}` : `${area}:${idx}`,
+        bit: bitCheck.bit,
+        readOnly: area === 'DI' || area === 'IR',
+        isBitArea: isCoilOrDi,
+      });
     }
 
     // Classic 5/6-digit Modbus notation: 00001, 10001, 30001, 40001 (or 6-digit 000001..465536, optional .0..15 on 3x/4x)
@@ -308,65 +322,32 @@ export function validatePlcAddress(
     if (numericMatch) {
       const numStr = numericMatch[1];
       const num = Number.parseInt(numStr, 10);
-      const bitStr = numericMatch[2];
-      const is6Digit = numStr.length === 6;
-      const baseUnit = is6Digit ? 100000 : 10000;
+      const baseUnit = numStr.length === 6 ? 100000 : 10000;
       const areaDigit = Math.floor(num / baseUnit);
       const offset = num - areaDigit * baseUnit - 1;
       if (offset < 0 || offset > 65535 || ![0, 1, 3, 4].includes(areaDigit)) {
-        return {
-          valid: false,
+        return invalidAddr(
           protocol,
-          input: rawAddress,
-          error: `Invalid Modbus register "${rawAddress}".`,
-          hint: 'Use 00001..09999 (Coils), 10001..19999 (Discrete Inputs), 30001..39999 (Input Regs), 40001..49999 (Holding Regs), 6-digit extended (400001..465536), or HR:0 / IR:0 / COIL:0 / DI:0.',
-        };
+          rawAddress,
+          `Invalid Modbus register "${rawAddress}".`,
+          'Use 00001..09999 (Coils), 10001..19999 (Discrete Inputs), 30001..39999 (Input Regs), 40001..49999 (Holding Regs), 6-digit extended (400001..465536), or HR:0 / IR:0 / COIL:0 / DI:0.'
+        );
       }
       const isCoilOrDi = areaDigit === 0 || areaDigit === 1;
-      let parsedBit: number | undefined;
-      if (bitStr !== undefined) {
-        const bit = Number.parseInt(bitStr, 10);
-        if (isCoilOrDi) {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Bit register ${numStr} cannot have a bit suffix .${bitStr}.`,
-            hint: `Use ${numStr} directly.`,
-          };
-        }
-        if (bit < 0 || bit > 15) {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Word bit offset .${bit} out of range (0..15).`,
-            hint: `Use ${numStr}.0 through ${numStr}.15.`,
-          };
-        }
-        parsedBit = bit;
-      }
-      const isBit = isCoilOrDi || parsedBit !== undefined;
-      const isRo = areaDigit === 1 || areaDigit === 3;
-      const areaKey: 'COIL' | 'DI' | 'IR' | 'HR' =
-        areaDigit === 0 ? 'COIL' : areaDigit === 1 ? 'DI' : areaDigit === 3 ? 'IR' : 'HR';
-      const space = `MODBUS_${areaKey}`;
-      return {
-        valid: true,
+      const bitCheck = validateBitSlice(protocol, rawAddress, numStr, numericMatch[2], isCoilOrDi);
+      if (!bitCheck.ok) return bitCheck.error;
+      const areaKey: ModbusArea = areaDigit === 0 ? 'COIL' : areaDigit === 1 ? 'DI' : areaDigit === 3 ? 'IR' : 'HR';
+      return buildModbusResult({
         protocol,
+        area: areaKey,
+        offset,
         normalized: upper,
-        canonicalKey: parsedBit !== undefined ? `${space}:${offset}.${parsedBit}` : `${space}:${offset}`,
-        kind: isBit ? 'BIT' : 'WORD',
-        readOnly: isRo,
-        modbusArea: areaKey,
-        modbusOffset0Based: offset,
+        bit: bitCheck.bit,
+        readOnly: areaDigit === 1 || areaDigit === 3,
+        isBitArea: isCoilOrDi,
         modbusAddress1Based: num,
         modbusAddressFormatted: numStr,
-        maxAddressIndex: 65535,
-        wordAddressKey: !isBit ? { space, startIndex: offset } : undefined,
-        enclosingWordSlot:
-          parsedBit !== undefined ? { space, index: offset, unit: 'WORD', bitOffset: parsedBit } : undefined,
-      };
+      });
     }
 
     // Native Haiwell Cloud Scada Modbus notation: 0X40, 1X13312, 3X100, 4X4196 (optional .0..15 bit slice on 3X/4X)
@@ -375,63 +356,28 @@ export function validatePlcAddress(
       const prefixArea = haiwellModbusMatch[1];
       const rawIdx = Number.parseInt(haiwellModbusMatch[2], 10);
       const idx = isBase1 ? rawIdx - 1 : rawIdx;
-      const bitStr = haiwellModbusMatch[3];
       if (idx < 0 || idx > 65535) {
-        return {
-          valid: false,
+        return invalidAddr(
           protocol,
-          input: rawAddress,
-          error: `Haiwell Modbus offset ${rawIdx} out of 16-bit range (${isBase1 ? '1..65536' : '0..65535'}).`,
-          hint: `Use ${prefixArea}${isBase1 ? '1' : '0'}..${prefixArea}${isBase1 ? '65536' : '65535'}.`,
-        };
+          rawAddress,
+          `Haiwell Modbus offset ${rawIdx} out of 16-bit range (${isBase1 ? '1..65536' : '0..65535'}).`,
+          `Use ${prefixArea}${isBase1 ? '1' : '0'}..${prefixArea}${isBase1 ? '65536' : '65535'}.`
+        );
       }
       const isCoilOrDi = prefixArea === '0X' || prefixArea === '1X';
-      let parsedBit: number | undefined;
-      if (bitStr !== undefined) {
-        const bit = Number.parseInt(bitStr, 10);
-        if (isCoilOrDi) {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Bit register ${prefixArea}${rawIdx} cannot have a bit suffix .${bitStr}.`,
-            hint: `Use ${prefixArea}${rawIdx} directly.`,
-          };
-        }
-        if (bit < 0 || bit > 15) {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Word bit offset .${bit} out of range (0..15).`,
-            hint: `Use ${prefixArea}${rawIdx}.0 through ${prefixArea}${rawIdx}.15.`,
-          };
-        }
-        parsedBit = bit;
-      }
-      const isRo = prefixArea === '1X' || prefixArea === '3X';
-      const isBit = isCoilOrDi || parsedBit !== undefined;
-      const areaKey =
+      const bitCheck = validateBitSlice(protocol, rawAddress, `${prefixArea}${rawIdx}`, haiwellModbusMatch[3], isCoilOrDi);
+      if (!bitCheck.ok) return bitCheck.error;
+      const areaKey: ModbusArea =
         prefixArea === '0X' ? 'COIL' : prefixArea === '1X' ? 'DI' : prefixArea === '3X' ? 'IR' : 'HR';
-      const space = `MODBUS_${areaKey}`;
-      return {
-        valid: true,
+      return buildModbusResult({
         protocol,
-        normalized: parsedBit !== undefined ? `${prefixArea}${idx}.${parsedBit}` : `${prefixArea}${idx}`,
-        canonicalKey: parsedBit !== undefined ? `${space}:${idx}.${parsedBit}` : `${space}:${idx}`,
-        kind: isBit ? 'BIT' : 'WORD',
-        readOnly: isRo,
-        modbusArea: areaKey,
-        modbusOffset0Based: idx,
-        modbusAddress1Based: computeModbus1Based(areaKey, idx),
-        modbusAddressFormatted: formatModbus1Based(areaKey, idx),
-        maxAddressIndex: 65535,
-        wordAddressKey: !isBit ? { space, startIndex: idx } : undefined,
-        enclosingWordSlot:
-          parsedBit !== undefined
-            ? { space, index: idx, unit: 'WORD', bitOffset: parsedBit }
-            : undefined,
-      };
+        area: areaKey,
+        offset: idx,
+        normalized: bitCheck.bit !== undefined ? `${prefixArea}${idx}.${bitCheck.bit}` : `${prefixArea}${idx}`,
+        bit: bitCheck.bit,
+        readOnly: prefixArea === '1X' || prefixArea === '3X',
+        isBitArea: isCoilOrDi,
+      });
     }
 
     // Native Delta DVP-ES2/SS2 Modbus mapping (X=octal 0..377 -> 1X1024+, Y=octal 0..377 -> 0X1280+, M=0..4095 -> 0X2048+, D=0..9999 -> 4X4096+)
@@ -440,75 +386,46 @@ export function validatePlcAddress(
       if (deltaMatch) {
         const dArea = deltaMatch[1];
         const rawNum = deltaMatch[2];
-        const bitStr = deltaMatch[3];
-        if ((dArea === 'X' || dArea === 'Y') && !/^[0-7]+$/.test(rawNum)) {
-          return {
-            valid: false,
+        const isOctal = dArea === 'X' || dArea === 'Y';
+        if (isOctal && !/^[0-7]+$/.test(rawNum)) {
+          return invalidAddr(
             protocol,
-            input: rawAddress,
-            error: `Delta DVP ${dArea} I/O uses octal addressing, got "${rawNum}".`,
-            hint: `Use octal index such as ${dArea}0..${dArea}377.`,
-          };
+            rawAddress,
+            `Delta DVP ${dArea} I/O uses octal addressing, got "${rawNum}".`,
+            `Use octal index such as ${dArea}0..${dArea}377.`
+          );
         }
-        const idx = Number.parseInt(rawNum, dArea === 'X' || dArea === 'Y' ? 8 : 10);
-        const maxAreaIdx = dArea === 'X' || dArea === 'Y' ? 255 : dArea === 'M' ? 4095 : 9999;
+        const idx = Number.parseInt(rawNum, isOctal ? 8 : 10);
+        const maxAreaIdx = isOctal ? 255 : dArea === 'M' ? 4095 : 9999;
         if (idx < 0 || idx > maxAreaIdx) {
-          return {
-            valid: false,
+          return invalidAddr(
             protocol,
-            input: rawAddress,
-            error: `Delta DVP register ${dArea}${rawNum} out of range (${dArea === 'X' || dArea === 'Y' ? `${dArea}0..${dArea}377 octal` : `${dArea}0..${dArea}${maxAreaIdx}`}).`,
-            hint: `Use valid Delta DVP ${dArea} register bounds.`,
-          };
+            rawAddress,
+            `Delta DVP register ${dArea}${rawNum} out of range (${isOctal ? `${dArea}0..${dArea}377 octal` : `${dArea}0..${dArea}${maxAreaIdx}`}).`,
+            `Use valid Delta DVP ${dArea} register bounds.`
+          );
         }
-        if (bitStr !== undefined && dArea !== 'D') {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Delta bit register ${dArea}${rawNum} cannot have a bit suffix .${bitStr}.`,
-            hint: `Use ${dArea}${rawNum} directly.`,
-          };
-        }
-        const parsedBit = bitStr !== undefined ? Number.parseInt(bitStr, 10) : undefined;
-        if (parsedBit !== undefined && (parsedBit < 0 || parsedBit > 15)) {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Word bit offset .${parsedBit} out of range (0..15).`,
-            hint: `Use D${idx}.0..D${idx}.15.`,
-          };
-        }
-        const modbusOff =
-          dArea === 'X' ? 1024 + idx : dArea === 'Y' ? 1280 + idx : dArea === 'M' ? 2048 + idx : 4096 + idx;
-        const areaKey = dArea === 'X' ? 'DI' : dArea === 'Y' || dArea === 'M' ? 'COIL' : 'HR';
-        const space = `MODBUS_${areaKey}`;
-        const isBit = dArea !== 'D' || parsedBit !== undefined;
-        const maxAddressIndex =
-          dArea === 'X'
-            ? 1024 + 255
-            : dArea === 'Y'
-              ? 1280 + 255
-              : dArea === 'M'
-                ? 2048 + 4095
-                : 4096 + 9999;
-        return {
-          valid: true,
+        const bitCheck = validateBitSlice(
           protocol,
-          normalized: parsedBit !== undefined ? `${dArea}${rawNum}.${parsedBit}` : `${dArea}${rawNum}`,
-          canonicalKey: parsedBit !== undefined ? `${space}:${modbusOff}.${parsedBit}` : `${space}:${modbusOff}`,
-          kind: isBit ? 'BIT' : 'WORD',
+          rawAddress,
+          `${dArea}${rawNum}`,
+          deltaMatch[3],
+          dArea !== 'D',
+          `D${idx}.0..D${idx}.15.`
+        );
+        if (!bitCheck.ok) return bitCheck.error;
+        const base = dArea === 'X' ? 1024 : dArea === 'Y' ? 1280 : dArea === 'M' ? 2048 : 4096;
+        const areaKey: ModbusArea = dArea === 'X' ? 'DI' : dArea === 'Y' || dArea === 'M' ? 'COIL' : 'HR';
+        return buildModbusResult({
+          protocol,
+          area: areaKey,
+          offset: base + idx,
+          normalized: bitCheck.bit !== undefined ? `${dArea}${rawNum}.${bitCheck.bit}` : `${dArea}${rawNum}`,
+          bit: bitCheck.bit,
           readOnly: dArea === 'X',
-          modbusArea: areaKey,
-          modbusOffset0Based: modbusOff,
-          modbusAddress1Based: computeModbus1Based(areaKey, modbusOff),
-          modbusAddressFormatted: formatModbus1Based(areaKey, modbusOff),
-          maxAddressIndex,
-          wordAddressKey: !isBit ? { space, startIndex: modbusOff } : undefined,
-          enclosingWordSlot:
-            parsedBit !== undefined ? { space, index: modbusOff, unit: 'WORD', bitOffset: parsedBit } : undefined,
-        };
+          isBitArea: dArea !== 'D',
+          maxAddressIndex: base + maxAreaIdx,
+        });
       }
     }
 
@@ -518,36 +435,24 @@ export function validatePlcAddress(
       if (schMatch) {
         const sArea = schMatch[1];
         const idx = Number.parseInt(schMatch[2], 10);
-        const bitStr = schMatch[3];
         if (idx < 0 || idx > 65535) {
-          return {
-            valid: false,
+          return invalidAddr(
             protocol,
-            input: rawAddress,
-            error: `Schneider Modbus offset ${idx} out of 16-bit range (0..65535).`,
-            hint: `Use %${sArea}0..%${sArea}65535.`,
-          };
+            rawAddress,
+            `Schneider Modbus offset ${idx} out of 16-bit range (0..65535).`,
+            `Use %${sArea}0..%${sArea}65535.`
+          );
         }
-        if (bitStr !== undefined && sArea === 'M') {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Bit register %M${idx} cannot have a bit suffix .${bitStr}.`,
-            hint: `Use %M${idx} directly.`,
-          };
-        }
-        const parsedBit = bitStr !== undefined ? Number.parseInt(bitStr, 10) : undefined;
-        if (parsedBit !== undefined && (parsedBit < 0 || parsedBit > 15)) {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Word bit offset .${parsedBit} out of range (0..15).`,
-            hint: `Use %${sArea}${idx}.0..15.`,
-          };
-        }
-        const areaKey = sArea === 'M' ? 'COIL' : sArea === 'IW' ? 'IR' : 'HR';
+        const bitCheck = validateBitSlice(
+          protocol,
+          rawAddress,
+          `%${sArea}${idx}`,
+          schMatch[3],
+          sArea === 'M',
+          `%${sArea}${idx}.0..15.`
+        );
+        if (!bitCheck.ok) return bitCheck.error;
+        const areaKey: ModbusArea = sArea === 'M' ? 'COIL' : sArea === 'IW' ? 'IR' : 'HR';
         const space =
           sArea === 'MW'
             ? 'SCHNEIDER_MW'
@@ -556,81 +461,25 @@ export function validatePlcAddress(
               : sArea === 'IW'
                 ? 'MODBUS_IR'
                 : 'MODBUS_COIL';
-        const isBit = sArea === 'M' || parsedBit !== undefined;
-        return {
-          valid: true,
+        return buildModbusResult({
           protocol,
-          normalized: parsedBit !== undefined ? `%${sArea}${idx}.${parsedBit}` : `%${sArea}${idx}`,
-          canonicalKey: parsedBit !== undefined ? `${space}:${idx}.${parsedBit}` : `${space}:${idx}`,
-          kind: isBit ? 'BIT' : 'WORD',
+          area: areaKey,
+          space,
+          offset: idx,
+          normalized: bitCheck.bit !== undefined ? `%${sArea}${idx}.${bitCheck.bit}` : `%${sArea}${idx}`,
+          bit: bitCheck.bit,
           readOnly: sArea === 'IW',
-          modbusArea: areaKey,
-          modbusOffset0Based: idx,
-          modbusAddress1Based: computeModbus1Based(areaKey, idx),
-          modbusAddressFormatted: formatModbus1Based(areaKey, idx),
-          maxAddressIndex: 65535,
-          wordAddressKey: !isBit ? { space, startIndex: idx } : undefined,
-          enclosingWordSlot:
-            parsedBit !== undefined ? { space, index: idx, unit: 'WORD', bitOffset: parsedBit } : undefined,
-        };
+          isBitArea: sArea === 'M',
+        });
       }
     }
 
-    // Haiwell HMI/SCADA internal word memory (W0..W65535)
-    const internalWMatch = /^W(\d+)(?:\.(\d{1,2}))?$/.exec(upper);
-    if (internalWMatch) {
-      const idx = Number.parseInt(internalWMatch[1], 10);
-      const bitStr = internalWMatch[2];
-      if (idx < 0 || idx > 65535) {
-        return {
-          valid: false,
-          protocol,
-          input: rawAddress,
-          error: `Internal word offset W${idx} out of range (0..65535).`,
-          hint: 'Use W0..W65535.',
-        };
-      }
-      if (bitStr !== undefined) {
-        const bit = Number.parseInt(bitStr, 10);
-        if (bit < 0 || bit > 15) {
-          return {
-            valid: false,
-            protocol,
-            input: rawAddress,
-            error: `Word bit offset .${bit} out of range (0..15) for W${idx}.`,
-            hint: `Use W${idx}.0..W${idx}.15.`,
-          };
-        }
-        return {
-          valid: true,
-          protocol,
-          normalized: `W${idx}.${bit}`,
-          canonicalKey: `HAIWELL_INTERNAL_W:${idx}.${bit}`,
-          kind: 'BIT',
-          readOnly: false,
-          maxAddressIndex: 65535,
-          enclosingWordSlot: { space: 'HAIWELL_INTERNAL_W', index: idx, unit: 'WORD', bitOffset: bit },
-        };
-      }
-      return {
-        valid: true,
-        protocol,
-        normalized: `W${idx}`,
-        canonicalKey: `HAIWELL_INTERNAL_W:${idx}`,
-        kind: 'WORD',
-        readOnly: false,
-        maxAddressIndex: 65535,
-        wordAddressKey: { space: 'HAIWELL_INTERNAL_W', startIndex: idx },
-      };
-    }
-
-    return {
-      valid: false,
+    return invalidAddr(
       protocol,
-      input: rawAddress,
-      error: `Unrecognized Modbus address "${rawAddress}".`,
-      hint: 'Use Haiwell notation (0X0, 1X1024, 3X0, 4X4096), 5/6-digit (40001, 30001, 10001, 00001, 400001), or HR:100 / IR:10 / COIL:0 / DI:0.',
-    };
+      rawAddress,
+      `Unrecognized Modbus address "${rawAddress}".`,
+      'Use Haiwell notation (0X0, 1X1024, 3X0, 4X4096), 5/6-digit (40001, 30001, 10001, 00001, 400001), or HR:100 / IR:10 / COIL:0 / DI:0.'
+    );
   }
 
   // 3. Siemens S7-1200 / S7-1500
@@ -640,26 +489,18 @@ export function validatePlcAddress(
     if (dbMatch) {
       const dbNum = Number.parseInt(dbMatch[1], 10);
       if (dbNum < 1 || dbNum > 65535) {
-        return {
-          valid: false,
+        return invalidAddr(
           protocol,
-          input: rawAddress,
-          error: `Siemens S7 Data Block DB${dbNum} out of valid range (DB1..DB65535).`,
-          hint: 'Use DB1..DB65535 (DB0 does not exist in Siemens S7).',
-        };
+          rawAddress,
+          `Siemens S7 Data Block DB${dbNum} out of valid range (DB1..DB65535).`,
+          'Use DB1..DB65535 (DB0 does not exist in Siemens S7).'
+        );
       }
       const isBit = upper.includes('.DBX');
       const sizeChar = dbMatch[5];
       const byteOffset = Number.parseInt(dbMatch[3] ?? dbMatch[6], 10);
-      if (byteOffset < 0 || byteOffset > 65535) {
-        return {
-          valid: false,
-          protocol,
-          input: rawAddress,
-          error: `Siemens S7 DB byte offset ${byteOffset} out of range (0..65535).`,
-          hint: 'Use byte offset 0..65535.',
-        };
-      }
+      const offsetErr = validateS7ByteOffset(protocol, rawAddress, byteOffset, 'Siemens S7 DB byte offset');
+      if (offsetErr) return offsetErr;
       const bitNum = dbMatch[4] !== undefined ? Number.parseInt(dbMatch[4], 10) : undefined;
       const byteWidth = sizeChar === 'D' ? 4 : sizeChar === 'W' ? 2 : 1;
       const space = `S7_DB${dbNum}_B`;
@@ -674,13 +515,9 @@ export function validatePlcAddress(
         kind: isBit ? 'BIT' : 'WORD',
         readOnly: false,
         maxAddressIndex: 65535,
-        wordAddressKey: !isBit
-          ? { space, startIndex: byteOffset, unit: 'BYTE', byteWidth }
-          : undefined,
+        wordAddressKey: !isBit ? { space, startIndex: byteOffset, unit: 'BYTE', byteWidth } : undefined,
         enclosingWordSlot:
-          isBit && bitNum !== undefined
-            ? { space, index: byteOffset, unit: 'BYTE', bitOffset: bitNum }
-            : undefined,
+          isBit && bitNum !== undefined ? { space, index: byteOffset, unit: 'BYTE', bitOffset: bitNum } : undefined,
       };
     }
     const ioBitMatch = /^([IQM])(\d+)\.([0-7])$/.exec(upper);
@@ -688,16 +525,8 @@ export function validatePlcAddress(
       const area = ioBitMatch[1];
       const byteIdx = Number.parseInt(ioBitMatch[2], 10);
       const bitNum = Number.parseInt(ioBitMatch[3], 10);
-      if (byteIdx < 0 || byteIdx > 65535) {
-        return {
-          valid: false,
-          protocol,
-          input: rawAddress,
-          error: `Siemens S7 byte offset ${byteIdx} out of range (0..65535).`,
-          hint: 'Use byte offset 0..65535.',
-        };
-      }
-      const space = `S7_${area}_B`;
+      const offsetErr = validateS7ByteOffset(protocol, rawAddress, byteIdx);
+      if (offsetErr) return offsetErr;
       return {
         valid: true,
         protocol,
@@ -706,7 +535,7 @@ export function validatePlcAddress(
         kind: 'BIT',
         readOnly: area === 'I',
         maxAddressIndex: 65535,
-        enclosingWordSlot: { space, index: byteIdx, unit: 'BYTE', bitOffset: bitNum },
+        enclosingWordSlot: { space: `S7_${area}_B`, index: byteIdx, unit: 'BYTE', bitOffset: bitNum },
       };
     }
     const ioWordMatch = /^([IQM])([BWD])(\d+)$/.exec(upper);
@@ -714,17 +543,9 @@ export function validatePlcAddress(
       const area = ioWordMatch[1];
       const size = ioWordMatch[2];
       const byteIdx = Number.parseInt(ioWordMatch[3], 10);
-      if (byteIdx < 0 || byteIdx > 65535) {
-        return {
-          valid: false,
-          protocol,
-          input: rawAddress,
-          error: `Siemens S7 byte offset ${byteIdx} out of range (0..65535).`,
-          hint: 'Use byte offset 0..65535.',
-        };
-      }
+      const offsetErr = validateS7ByteOffset(protocol, rawAddress, byteIdx);
+      if (offsetErr) return offsetErr;
       const byteWidth = size === 'D' ? 4 : size === 'W' ? 2 : 1;
-      const space = `S7_${area}_B`;
       return {
         valid: true,
         protocol,
@@ -733,16 +554,15 @@ export function validatePlcAddress(
         kind: 'WORD',
         readOnly: area === 'I',
         maxAddressIndex: 65535,
-        wordAddressKey: { space, startIndex: byteIdx, unit: 'BYTE', byteWidth },
+        wordAddressKey: { space: `S7_${area}_B`, startIndex: byteIdx, unit: 'BYTE', byteWidth },
       };
     }
-    return {
-      valid: false,
+    return invalidAddr(
       protocol,
-      input: rawAddress,
-      error: `Invalid Siemens S7 address "${rawAddress}".`,
-      hint: 'Use I0.0, Q0.0, M0.0, IW0, QW0, MW10, MD20, DB1.DBX0.0, DB1.DBW2, or DB1.DBD4.',
-    };
+      rawAddress,
+      `Invalid Siemens S7 address "${rawAddress}".`,
+      'Use I0.0, Q0.0, M0.0, IW0, QW0, MW10, MD20, DB1.DBX0.0, DB1.DBW2, or DB1.DBD4.'
+    );
   }
 
   // 4. Mitsubishi MC 3E (FX / Q / iQ-R)

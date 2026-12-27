@@ -39,7 +39,6 @@ export interface HmiEngineeringPrinciple {
   id: string;
   title: string;
   evidenceBasis: HmiEvidenceBasis;
-  domains: HmiIndustryDomain[];
   statement: string;
   sourceOrRationale: string;
   enforcedByAuditCode?: string;
@@ -137,7 +136,6 @@ export const HMI_DESIGN_PRINCIPLES: HmiEngineeringPrinciple[] = [
     id: 'HF-FACT-01',
     title: 'Never Encode Critical State by Color Alone (Red-Green CVD ~8% of Males)',
     evidenceBasis: 'EMPIRICAL_FACT',
-    domains: ['PROCESS_CONTINUOUS', 'HYBRID_BATCH_CPG', 'DISCRETE_MANUFACTURING'],
     statement: 'Approximately 8% of males (~0.5% of females) have red-green color-vision deficiency. Every alarm, interlock, and equipment status must combine color with redundant text, shape, or luminance coding.',
     sourceOrRationale: 'Human vision biology; mandated across ANSI/ISA-101.01 and EEMUA 201.',
     enforcedByAuditCode: 'HMI-HF-COLOR-ONLY-CODING',
@@ -146,7 +144,6 @@ export const HMI_DESIGN_PRINCIPLES: HmiEngineeringPrinciple[] = [
     id: 'HF-FACT-02',
     title: 'Preserve Alarm Pop-Out by Avoiding Saturated Decorative Colors',
     evidenceBasis: 'EMPIRICAL_FACT',
-    domains: ['PROCESS_CONTINUOUS', 'HYBRID_BATCH_CPG', 'DISCRETE_MANUFACTURING'],
     statement: 'Human visual search time degrades sharply when non-alarm elements use saturated red, amber, or neon colors ("alarm color dilution"). Keep normal surfaces neutral so real alarms pop out pre-attentively.',
     sourceOrRationale: 'Pre-attentive visual search psychophysics; ASM Consortium Guidelines.',
     enforcedByAuditCode: 'HMI-HF-ALARM-COLOR-DILUTION',
@@ -155,7 +152,6 @@ export const HMI_DESIGN_PRINCIPLES: HmiEngineeringPrinciple[] = [
     id: 'HF-FACT-03',
     title: 'Encode Operating Context for Analog Process Variables (Endsley SA L2/L3)',
     evidenceBasis: 'EMPIRICAL_FACT',
-    domains: ['PROCESS_CONTINUOUS', 'HYBRID_BATCH_CPG'],
     statement: 'Continuous process variables require engineering units, safe/operating bounds, and trend/analog range context. In the NOVA Chemicals / ASM simulator study, contextual displays raised pre-alarm abnormal-situation detection from 10% to 48% and upset resolution from ~70% to 96%.',
     sourceOrRationale: 'Endsley SA Model; Errington, Bullemer & Reising (ASM Consortium / NOVA Chemicals simulator study).',
     enforcedByAuditCode: 'HMI-HF-MISSING-PROCESS-CONTEXT',
@@ -164,7 +160,6 @@ export const HMI_DESIGN_PRINCIPLES: HmiEngineeringPrinciple[] = [
     id: 'HF-FACT-04',
     title: 'Enforce Luminance Contrast & Anthropometric Touch Targets',
     evidenceBasis: 'EMPIRICAL_FACT',
-    domains: ['PROCESS_CONTINUOUS', 'HYBRID_BATCH_CPG', 'DISCRETE_MANUFACTURING'],
     statement: 'Text contrast below 3.0:1 is illegible (target >= 4.5:1 WCAG AA against the true painted enclosing surface), and touch-panel interactive controls below 44x44px increase fat-finger error rates, especially with gloves.',
     sourceOrRationale: 'WCAG 2.1 luminance physics; human factors anthropometry for industrial touchscreens.',
     enforcedByAuditCode: 'HMI-VIS-INVISIBLE-TEXT',
@@ -173,7 +168,6 @@ export const HMI_DESIGN_PRINCIPLES: HmiEngineeringPrinciple[] = [
     id: 'HF-FACT-05',
     title: 'Control Visual Clutter & Screen Density',
     evidenceBasis: 'EMPIRICAL_FACT',
-    domains: ['PROCESS_CONTINUOUS', 'HYBRID_BATCH_CPG', 'DISCRETE_MANUFACTURING'],
     statement: 'Overcrowded screens (> 65% widget canvas coverage or > 30 non-panel elements on a compact 800x480 panel) slow visual scanning and hide developing faults.',
     sourceOrRationale: 'Visual search & cognitive load ergonomics; EEMUA 201 / ASM Consortium.',
     enforcedByAuditCode: 'HMI-HF-DENSITY-OVERLOAD',
@@ -182,7 +176,6 @@ export const HMI_DESIGN_PRINCIPLES: HmiEngineeringPrinciple[] = [
     id: 'HF-STD-01',
     title: 'Separate Destructive Actions from Routine Navigation/Start Controls',
     evidenceBasis: 'INDUSTRY_STANDARD',
-    domains: ['PROCESS_CONTINUOUS', 'HYBRID_BATCH_CPG', 'DISCRETE_MANUFACTURING'],
     statement: 'Maintain >= 12px spatial separation (and distinct grouping/confirmation) between DANGER_ACTION write controls (Stop/Abort/Override) and routine PRIMARY_ACTION or NAV_BAR buttons to prevent accidental activation.',
     sourceOrRationale: 'Industrial control ergonomics & ISO 11064 / ISA-101 control safety.',
     enforcedByAuditCode: 'HMI-HF-DANGER-PROXIMITY',
@@ -191,7 +184,6 @@ export const HMI_DESIGN_PRINCIPLES: HmiEngineeringPrinciple[] = [
     id: 'HF-STD-02',
     title: 'Rationalize Alarm Priorities (3-4 Levels) & Keep Navigation Shallow',
     evidenceBasis: 'INDUSTRY_STANDARD',
-    domains: ['PROCESS_CONTINUOUS', 'HYBRID_BATCH_CPG', 'DISCRETE_MANUFACTURING'],
     statement: 'Use 3-4 rationalized alarm priority tiers (ISA-18.2) with distinct shape + color + text, and keep navigation <= 3 clicks in continuous plants (1-2 clicks to fault recovery in discrete cells).',
     sourceOrRationale: 'ANSI/ISA-18.2, ANSI/ISA-101.01, EEMUA 201.',
   },
@@ -199,7 +191,6 @@ export const HMI_DESIGN_PRINCIPLES: HmiEngineeringPrinciple[] = [
     id: 'HF-OPIN-01',
     title: 'Light Neutral vs. Dark Canvas Depends on Ambient Lighting',
     evidenceBasis: 'PRACTITIONER_OPINION',
-    domains: ['PROCESS_CONTINUOUS', 'HYBRID_BATCH_CPG', 'DISCRETE_MANUFACTURING'],
     statement: 'Light neutral gray (ISA_101_LIGHT / HIGH_CONTRAST_TOUCH) reduces glare on brightly lit shop floors; dark slate (CONTROL_ROOM_DARK) reduces eye strain in dim 24/7 central control rooms. Neither is universally superior.',
     sourceOrRationale: 'Human factors lighting ergonomics; practitioner debate across ISA-101 implementations.',
   },

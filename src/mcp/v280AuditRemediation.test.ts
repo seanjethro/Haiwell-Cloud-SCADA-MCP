@@ -12,11 +12,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import type { AddressInfo } from 'node:net';
 import * as acorn from 'acorn';
 import { createApp } from '../../server';
-import { SERVER_VERSION } from './version';
 import { HaiwellProjectStore } from './projectStore';
+import { withTestHttpServer } from './testHelpers';
 import { validateHaiwellScript } from './scriptAnalyzer';
 import { evaluateProjectAlarms, runSimulationSteps } from './simulationEngine';
 import { detectWordOverlapConflicts, validatePlcAddress } from './plcAddressing';
@@ -71,13 +70,9 @@ test('CRIT-01: Live HTTP server blocks trailing-slash/uppercase auth bypasses, e
 
   const store = new HaiwellProjectStore();
   const app = createApp(store);
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise<void>((resolve) => server.once('listening', () => resolve()));
-  const { port } = server.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    assert.equal(SERVER_VERSION, '2.14.0');
+    await withTestHttpServer(app, async (baseUrl) => {
 
     // A. Auth bypass PoC vectors: trailing slash, uppercase, double slash, mixed case
     const bypassVectors: { method: string; urlPath: string; body?: unknown }[] = [
@@ -133,8 +128,8 @@ test('CRIT-01: Live HTTP server blocks trailing-slash/uppercase auth bypasses, e
       body: JSON.stringify(batchCalls),
     });
     assert.equal(rateRes.status, 429, 'Batch exceeding remaining rate-limit tokens must return 429');
+    });
   } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
     if (prevToken === undefined) delete process.env.HAIWELL_MCP_AUTH_TOKEN;
     else process.env.HAIWELL_MCP_AUTH_TOKEN = prevToken;
     if (prevRate === undefined) delete process.env.HAIWELL_MCP_RATE_LIMIT_PER_MIN;

@@ -12,7 +12,7 @@
 import 'dotenv/config';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createApp } from '../../server';
+import { startHttpServer } from '../../server';
 import { createHaiwellMcpServer } from './createMcpServer';
 import { GATEWAY_TOOL_NAMES } from './gatewayEngine';
 import { defaultProjectStore } from './projectStore';
@@ -48,6 +48,12 @@ export function parseCliArgs(
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    const readFlagValue = (flag: string): string | undefined => {
+      if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1);
+      if (arg === flag) return argv[++i];
+      return undefined;
+    };
+
     if (arg === '--help' || arg === '-h') {
       showHelp = true;
     } else if (arg === '--version' || arg === '-v') {
@@ -56,30 +62,20 @@ export function parseCliArgs(
       transport = 'http';
     } else if (arg === '--stdio') {
       transport = 'stdio';
-    } else if (arg.startsWith('--profile=')) {
-      rawProfile = arg.slice('--profile='.length);
-    } else if (arg === '--profile' && argv[i + 1]) {
-      rawProfile = argv[++i];
-    } else if (arg.startsWith('--port=')) {
-      const rawPort = arg.slice('--port='.length);
-      const parsed = Number(rawPort);
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
-        throw new Error(`Invalid --port value: "${rawPort}" (expected integer 1..65535).`);
-      }
-      port = parsed;
-      transport = 'http';
-    } else if (arg === '--port') {
-      const rawPort = argv[++i];
+    } else if (arg === '--profile' || arg.startsWith('--profile=')) {
+      const val = readFlagValue('--profile');
+      if (val !== undefined) rawProfile = val;
+    } else if (arg === '--port' || arg.startsWith('--port=')) {
+      const rawPort = readFlagValue('--port');
       const parsed = Number(rawPort);
       if (!rawPort || !Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
         throw new Error(`Invalid --port value: "${rawPort ?? ''}" (expected integer 1..65535).`);
       }
       port = parsed;
       transport = 'http';
-    } else if (arg.startsWith('--host=')) {
-      host = arg.slice('--host='.length).trim() || host;
-    } else if (arg === '--host' && argv[i + 1]) {
-      host = argv[++i].trim() || host;
+    } else if (arg === '--host' || arg.startsWith('--host=')) {
+      const val = readFlagValue('--host');
+      if (val !== undefined) host = val.trim() || host;
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown option: ${arg}. Run with --help to see supported options.`);
     }
@@ -140,20 +136,12 @@ async function runCli(argv: string[]): Promise<void> {
   }
 
   if (opts.transport === 'http') {
-    process.env.HAIWELL_MCP_PROFILE = opts.profile;
-    const app = createApp(defaultProjectStore);
-    const httpServer = app.listen(opts.port, opts.host, () => {
-      console.log(
-        `[haiwell-cloud-scada-mcp] v${SERVER_VERSION} headless HTTP server listening on http://${opts.host}:${opts.port} (profile=${opts.profile}, ${HAIWELL_TOOLS.length} total tools)`
-      );
+    startHttpServer({
+      port: opts.port,
+      host: opts.host,
+      profile: opts.profile,
+      store: defaultProjectStore,
     });
-    const shutdown = (signal: string) => {
-      console.log(`[haiwell-cloud-scada-mcp] received ${signal}, shutting down gracefully...`);
-      httpServer.close(() => process.exit(0));
-      setTimeout(() => process.exit(0), 3000).unref();
-    };
-    process.on('SIGTERM', () => shutdown('SIGTERM'));
-    process.on('SIGINT', () => shutdown('SIGINT'));
     return;
   }
 

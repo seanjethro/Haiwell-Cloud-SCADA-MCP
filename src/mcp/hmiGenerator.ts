@@ -12,11 +12,14 @@ import {
   getGroupPanelColors,
   getGroupPanelHeaderHeight,
   getRoleCardColors,
-  normalizeHexColor,
+  INTERACTIVE_WIDGET_TYPES,
+  isRectContained,
   pickReadableTextColor,
+  readHexProp,
   resolveScreenTheme,
   resolveWidgetSurfaceContext,
 } from './hmiDesignSystem';
+import { escapeXml } from './tools/shared';
 import type {
   HaiwellTargetHardware,
   HmiFaceplateTemplate,
@@ -50,26 +53,6 @@ export interface HmiLayoutValidation {
   isa101Notices: string[];
 }
 
-const INTERACTIVE_WIDGET_TYPES = new Set<HmiWidgetType>([
-  'BIT_BUTTON',
-  'NUMERIC_INPUT',
-  'PUMP',
-  'VALVE',
-  'STATION',
-  'ACTUATOR',
-  'RECIPE_SELECTOR',
-  'NAV_BAR',
-]);
-
-function isContainedInside(child: HmiWidget, container: HmiWidget): boolean {
-  return (
-    child.x >= container.x &&
-    child.y >= container.y &&
-    child.x + child.width <= container.x + container.width &&
-    child.y + child.height <= container.y + container.height
-  );
-}
-
 export function detectWidgetCollisions(widgets: HmiWidget[]): LayoutCollision[] {
   const collisions: LayoutCollision[] = [];
   for (let i = 0; i < widgets.length; i++) {
@@ -77,10 +60,10 @@ export function detectWidgetCollisions(widgets: HmiWidget[]): LayoutCollision[] 
     for (let j = i + 1; j < widgets.length; j++) {
       const b = widgets[j];
       // A GROUP_PANEL is a background container; children cleanly inside it do not collide with it.
-      if (a.type === 'GROUP_PANEL' && b.type !== 'GROUP_PANEL' && isContainedInside(b, a)) {
+      if (a.type === 'GROUP_PANEL' && b.type !== 'GROUP_PANEL' && isRectContained(b, a)) {
         continue;
       }
-      if (b.type === 'GROUP_PANEL' && a.type !== 'GROUP_PANEL' && isContainedInside(a, b)) {
+      if (b.type === 'GROUP_PANEL' && a.type !== 'GROUP_PANEL' && isRectContained(a, b)) {
         continue;
       }
       const xOverlap = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
@@ -525,15 +508,6 @@ export function instantiateFaceplate(
   });
 }
 
-function escapeXml(str: unknown): string {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
 const PIPE_FLUID_COLOR: Record<string, string> = {
   CHILLED_WATER: '#0284C7',
   HOT_WATER: '#DC2626',
@@ -633,15 +607,7 @@ export function renderScreenToSvg(
 
     if (w.type === 'GROUP_PANEL') {
       const pCols = getGroupPanelColors(w, theme);
-      if (pCols.isDarkBar) {
-        inner.push(`    <rect x="${w.x}" y="${w.y}" width="${w.width}" height="${w.height}" rx="4" fill="${pCols.bodyBg}" stroke="${pCols.border}" stroke-width="1.25" />`);
-        if (w.label) {
-          const availW = computeBannerTitleAvailableWidth(screen, w);
-          const prefSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 14;
-          const fitted = fitFontSizeToWidth(w.label, availW, prefSize, 9, true);
-          inner.push(`    <text x="${w.x + 14}" y="${w.y + Math.round(w.height / 2) + Math.round(fitted * 0.35)}" font-family="IBM Plex Sans, sans-serif" font-size="${fitted}" font-weight="700" fill="${pCols.headerText}" clip-path="url(#${safeClipId})">${escapeXml(w.label)}</text>`);
-        }
-      } else if (w.props?.theme === 'light_banner') {
+      if (pCols.isDarkBar || w.props?.theme === 'light_banner') {
         inner.push(`    <rect x="${w.x}" y="${w.y}" width="${w.width}" height="${w.height}" rx="4" fill="${pCols.bodyBg}" stroke="${pCols.border}" stroke-width="1.25" />`);
         if (w.label) {
           const availW = computeBannerTitleAvailableWidth(screen, w);
@@ -669,9 +635,9 @@ export function renderScreenToSvg(
         inner.push(`    <rect x="${w.x}" y="${w.y}" width="${w.width}" height="${w.height}" rx="3" fill="${clkBg}" />`);
         inner.push(`    <text x="${w.x + w.width - 4}" y="${w.y + Math.round(w.height / 2) + 5}" text-anchor="end" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="700" fill="${theme.clockText}" clip-path="url(#${safeClipId})">12:00:00</text>`);
       } else {
-        const explicitBg = normalizeHexColor(typeof w.props?.backgroundColor === 'string' ? w.props.backgroundColor : undefined);
+        const explicitBg = readHexProp(w.props, 'backgroundColor');
         const bg = explicitBg ?? surface.surfaceBg;
-        const fg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? surface.defaultTextColor;
+        const fg = readHexProp(w.props, 'color') ?? surface.defaultTextColor;
         const align = w.props?.align === 'center' ? 'middle' : w.props?.align === 'right' ? 'end' : 'start';
         const tx = align === 'middle' ? w.x + Math.round(w.width / 2) : align === 'end' ? w.x + w.width - 2 : w.x + 2;
         const bold = w.props?.bold !== false;
@@ -689,22 +655,15 @@ export function renderScreenToSvg(
       inner.push(`    <text x="${w.x + 86}" y="${w.y + 26}" font-family="IBM Plex Sans, sans-serif" font-size="12" font-weight="600" fill="#F8FAFC" clip-path="url(#${safeClipId})">${escapeXml(w.label)}</text>`);
     } else if (w.type === 'NAV_BAR') {
       const activeNav = Boolean(w.props?.active);
-      const navBg = normalizeHexColor(typeof w.props?.backgroundColor === 'string' ? w.props.backgroundColor : undefined)
-        ?? (activeNav ? theme.navActiveBg : theme.navBg);
-      const navFg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? theme.navText;
+      const navBg = readHexProp(w.props, 'backgroundColor') ?? (activeNav ? theme.navActiveBg : theme.navBg);
+      const navFg = readHexProp(w.props, 'color') ?? theme.navText;
       const prefSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 12;
       const fitted = fitFontSizeToWidth(w.label, Math.max(24, w.width - 12), prefSize, 8, true);
       inner.push(`    <rect x="${w.x}" y="${w.y}" width="${w.width}" height="${w.height}" rx="4" fill="${navBg}" stroke="#0F172A" stroke-width="1" />`);
       inner.push(`    <text x="${w.x + Math.round(w.width / 2)}" y="${w.y + Math.round(w.height / 2) + Math.round(fitted * 0.35)}" text-anchor="middle" font-family="IBM Plex Sans, sans-serif" font-size="${fitted}" font-weight="700" fill="${navFg}" clip-path="url(#${safeClipId})">${escapeXml(w.label)}</text>`);
     } else if (w.type === 'BIT_BUTTON') {
       const geom = computeBitButtonGeometry(w);
-      const lblFg = normalizeHexColor(
-        typeof w.props?.labelColor === 'string'
-          ? w.props.labelColor
-          : typeof w.props?.color === 'string'
-            ? w.props.color
-            : undefined
-      ) ?? surface.defaultTextColor;
+      const lblFg = readHexProp(w.props, 'labelColor', 'color') ?? surface.defaultTextColor;
       const r = Math.max(8, Math.floor(geom.iconSize / 2) - 2);
       const cx = Math.round(geom.iconX + geom.iconSize / 2);
       const cy = Math.round(geom.iconY + geom.iconSize / 2);
@@ -725,13 +684,7 @@ export function renderScreenToSvg(
           : isTruthy
             ? '#16A34A'
             : '#64748B';
-      const lblFg = normalizeHexColor(
-        typeof w.props?.labelColor === 'string'
-          ? w.props.labelColor
-          : typeof w.props?.color === 'string'
-            ? w.props.color
-            : undefined
-      ) ?? surface.defaultTextColor;
+      const lblFg = readHexProp(w.props, 'labelColor', 'color') ?? surface.defaultTextColor;
       const r = Math.max(6, Math.floor(geom.ledSize / 2) - 2);
       const cx = Math.round(geom.ledX + geom.ledSize / 2);
       const cy = Math.round(geom.ledY + geom.ledSize / 2);
@@ -742,9 +695,9 @@ export function renderScreenToSvg(
       inner.push(`    <circle cx="${cx}" cy="${cy}" r="${r}" fill="${ledColor}" stroke="#475569" stroke-width="1.5" />`);
       inner.push(`    <text x="${tx}" y="${geom.labelY + Math.round(geom.labelH / 2) + Math.round(fitted * 0.35)}" text-anchor="${align}" font-family="IBM Plex Sans, sans-serif" font-size="${fitted}" font-weight="700" fill="${lblFg}" clip-path="url(#${safeClipId})">${escapeXml(w.label)}</text>`);
     } else if (w.type === 'MULTI_STATE_INDICATOR') {
-      const labelFg = normalizeHexColor(typeof w.props?.labelColor === 'string' ? w.props.labelColor : undefined) ?? surface.secondaryTextColor;
-      const pillBg = normalizeHexColor(typeof w.props?.backgroundColor === 'string' ? w.props.backgroundColor : undefined) ?? '#1E293B';
-      const pillFg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? pickReadableTextColor(pillBg);
+      const labelFg = readHexProp(w.props, 'labelColor') ?? surface.secondaryTextColor;
+      const pillBg = readHexProp(w.props, 'backgroundColor') ?? '#1E293B';
+      const pillFg = readHexProp(w.props, 'color') ?? pickReadableTextColor(pillBg);
       const labelH = 18;
       const pillH = Math.max(20, w.height - labelH);
       const fittedLbl = fitFontSizeToWidth(w.label, Math.max(24, w.width - 8), 10, 8, true);
@@ -846,10 +799,10 @@ export function renderScreenToSvg(
       }
     } else {
       const cardCols = getRoleCardColors(w.visualRole, theme);
-      const cardFill = normalizeHexColor(typeof w.props?.backgroundColor === 'string' ? w.props.backgroundColor : undefined) ?? cardCols.fill;
+      const cardFill = readHexProp(w.props, 'backgroundColor') ?? cardCols.fill;
       const cardStroke = cardCols.border;
-      const lblFg = normalizeHexColor(typeof w.props?.labelColor === 'string' ? w.props.labelColor : undefined) ?? surface.secondaryTextColor;
-      const valFg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? cardCols.valueColor;
+      const lblFg = readHexProp(w.props, 'labelColor') ?? surface.secondaryTextColor;
+      const valFg = readHexProp(w.props, 'color') ?? cardCols.valueColor;
       const labelH = 18;
       const boxH = Math.max(20, w.height - labelH);
       const fittedLbl = fitFontSizeToWidth(w.label, Math.max(24, w.width - 8), typeof w.props?.fontSize === 'number' ? w.props.fontSize : 10, 8, true);

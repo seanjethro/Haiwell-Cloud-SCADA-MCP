@@ -8,10 +8,9 @@ import test from 'node:test';
 import { HaiwellProjectStore } from './projectStore';
 import { invokeHaiwellTool } from './toolRegistry';
 import { compileFullOpenProjectBridge } from './hmiSpatialEngine';
-import { SERVER_VERSION } from './version';
+import { decodeXmlEntities } from './tools/shared';
 
 test('v2.10.0: haiwell_project_export_hwexport generates valid <HwExportModel> XML with PNG MD5 integrity and SVG documents', async () => {
-  assert.equal(SERVER_VERSION, '2.14.0');
   const store = new HaiwellProjectStore();
   await invokeHaiwellTool(
     'haiwell_project_create',
@@ -132,11 +131,7 @@ test('v2.10.0: haiwell_project_export_hwexport generates valid <HwExportModel> X
 
   const docMatch = /<WindowDocument>[\s\S]*?<Document>([\s\S]*?)<\/Document>/.exec(data.xml);
   assert.ok(docMatch, 'Expected WindowDocument/Document');
-  const unescapedSvg = docMatch[1]
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
+  const unescapedSvg = decodeXmlEntities(docMatch[1], true);
   assert.ok(unescapedSvg.includes('<svg ') && unescapedSvg.includes('</svg>'));
 
   const tmpXml = path.join(os.tmpdir(), `hwexp_test_${Date.now()}.hwExport`);
@@ -192,6 +187,4 @@ print("OK_PY_VERIFY", len(pics), len(list(svg_root)))
   const bridge = compileFullOpenProjectBridge(prj, { sections: ['displays'] });
   assert.ok(bridge.pywinautoScript.includes('"Picture name"'));
   assert.ok(bridge.pywinautoScript.includes('cr.top - lr.bottom'));
-  // Verify cryptographic md5 import sanity
-  assert.equal(typeof crypto.createHash('md5').digest('hex'), 'string');
 });

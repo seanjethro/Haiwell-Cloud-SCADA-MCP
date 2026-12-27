@@ -16,6 +16,7 @@
 
 import net from 'node:net';
 import { applyLinearScaling, getWordSpanForType, validatePlcAddress } from './plcAddressing';
+import { isBlockedSsrfHost } from './protocolAdapters';
 import type {
   ByteOrder32,
   DeviceConfig,
@@ -45,16 +46,6 @@ function parseIpv4ToUint32(ip: string): number | null {
   return acc >>> 0;
 }
 
-function isCloudMetadataIp(ip: string): boolean {
-  const clean = ip.trim().toLowerCase();
-  return (
-    clean === '169.254.169.254' ||
-    clean === '169.254.170.2' ||
-    clean === 'fd00:ec2::254' ||
-    clean.startsWith('169.254.')
-  );
-}
-
 /**
  * Checks whether a target PLC IP is permitted by HAIWELL_LIVE_PLC_ALLOWLIST (or explicit test allowlist).
  * Fail-closed when allowlist is empty so an agent can never scan arbitrary factory/cloud hosts.
@@ -64,7 +55,7 @@ export function checkPlcHostAllowlist(host: string, explicitAllowlist?: string[]
   if (!cleanHost) {
     return { allowed: false, reason: 'PLC_HOST_EMPTY: Target PLC IP address is required.' };
   }
-  if (isCloudMetadataIp(cleanHost)) {
+  if (isBlockedSsrfHost(cleanHost)) {
     return { allowed: false, reason: `PLC_HOST_FORBIDDEN: Link-local metadata host "${cleanHost}" is unconditionally blocked.` };
   }
   const hostIpNum = parseIpv4ToUint32(cleanHost);
@@ -98,7 +89,7 @@ export function checkPlcHostAllowlist(host: string, explicitAllowlist?: string[]
       if (baseNum === null || !Number.isInteger(prefix) || prefix < 8 || prefix > 32) {
         continue;
       }
-      const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
+      const mask = (~0 << (32 - prefix)) >>> 0;
       if ((hostIpNum & mask) === (baseNum & mask)) {
         return { allowed: true };
       }

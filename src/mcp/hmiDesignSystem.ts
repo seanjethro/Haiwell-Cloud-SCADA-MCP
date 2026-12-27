@@ -253,12 +253,54 @@ export function getGroupPanelHeaderHeight(panel: HmiWidget): number {
   return Math.min(28, Math.max(22, Math.round(panel.height * 0.12)));
 }
 
+export function readHexProp(
+  props: HmiWidget['props'],
+  ...keys: string[]
+): string | null {
+  if (!props) return null;
+  for (const key of keys) {
+    const val = props[key];
+    if (typeof val === 'string') {
+      const hex = normalizeHexColor(val);
+      if (hex) return hex;
+    }
+  }
+  return null;
+}
+
+export function findSmallestContainingPanel(
+  panels: HmiWidget[],
+  cx: number,
+  cy: number,
+  excludeId?: string
+): HmiWidget | null {
+  let best: HmiWidget | null = null;
+  let smallestArea = Infinity;
+  for (const candidate of panels) {
+    if (candidate.id === excludeId || candidate.type !== 'GROUP_PANEL') continue;
+    if (
+      cx >= candidate.x &&
+      cx <= candidate.x + candidate.width &&
+      cy >= candidate.y &&
+      cy <= candidate.y + candidate.height
+    ) {
+      const area = candidate.width * candidate.height;
+      if (area < smallestArea) {
+        smallestArea = area;
+        best = candidate;
+      }
+    }
+  }
+  return best;
+}
+
 export function getGroupPanelColors(
   panel: HmiWidget,
   theme: HmiThemeTokens
 ): { bodyBg: string; border: string; headerBg: string; headerText: string; isDarkBar: boolean } {
   const propTheme = typeof panel.props?.theme === 'string' ? panel.props.theme : undefined;
-  const customBg = normalizeHexColor(typeof panel.props?.backgroundColor === 'string' ? panel.props.backgroundColor : undefined);
+  const customBg = readHexProp(panel.props, 'backgroundColor');
+  const propColor = typeof panel.props?.color === 'string' ? panel.props.color : undefined;
 
   if (propTheme === 'dark') {
     const bg = customBg ?? theme.darkHeaderBg;
@@ -266,7 +308,7 @@ export function getGroupPanelColors(
       bodyBg: bg,
       border: theme.darkHeaderBorder,
       headerBg: bg,
-      headerText: pickReadableTextColor(bg, typeof panel.props?.color === 'string' ? panel.props.color : theme.darkHeaderText),
+      headerText: pickReadableTextColor(bg, propColor ?? theme.darkHeaderText),
       isDarkBar: true,
     };
   }
@@ -276,7 +318,7 @@ export function getGroupPanelColors(
       bodyBg: bg,
       border: theme.panelBorder,
       headerBg: bg,
-      headerText: pickReadableTextColor(bg, typeof panel.props?.color === 'string' ? panel.props.color : '#0F172A'),
+      headerText: pickReadableTextColor(bg, propColor ?? '#0F172A'),
       isDarkBar: false,
     };
   }
@@ -286,7 +328,7 @@ export function getGroupPanelColors(
     bodyBg,
     border: theme.panelBorder,
     headerBg,
-    headerText: pickReadableTextColor(headerBg, typeof panel.props?.color === 'string' ? panel.props.color : theme.panelHeaderText),
+    headerText: pickReadableTextColor(headerBg, propColor ?? theme.panelHeaderText),
     isDarkBar: false,
   };
 }
@@ -312,25 +354,7 @@ export function resolveWidgetSurfaceContext(
   const theme = resolveScreenTheme(screen);
   const cx = widget.x + widget.width / 2;
   const cy = widget.y + widget.height / 2;
-
-  let enclosingPanel: HmiWidget | null = null;
-  let smallestArea = Infinity;
-
-  for (const candidate of screen.widgets) {
-    if (candidate.id === widget.id || candidate.type !== 'GROUP_PANEL') continue;
-    const containsCenter =
-      cx >= candidate.x &&
-      cx <= candidate.x + candidate.width &&
-      cy >= candidate.y &&
-      cy <= candidate.y + candidate.height;
-    if (containsCenter) {
-      const area = candidate.width * candidate.height;
-      if (area < smallestArea) {
-        smallestArea = area;
-        enclosingPanel = candidate;
-      }
-    }
-  }
+  const enclosingPanel = findSmallestContainingPanel(screen.widgets, cx, cy, widget.id);
 
   let surfaceBg = normalizeHexColor(screen.backgroundColor) ?? theme.canvasBg;
   if (enclosingPanel) {
@@ -416,6 +440,69 @@ export function fitFontSizeToWidth(
   return Math.max(minSize, size);
 }
 
+function computeIconLabelGeometry(
+  w: HmiWidget,
+  cfg: {
+    isHorizontal: boolean;
+    hMinIcon: number;
+    hMaxIcon: number;
+    hIconPad: number;
+    hIconOffset: number;
+    hLabelPad: number;
+    vLabelRatio: number;
+    vMinIcon: number;
+    vMaxIconCap?: number;
+  }
+): {
+  horizontal: boolean;
+  iconSize: number;
+  iconX: number;
+  iconY: number;
+  labelX: number;
+  labelY: number;
+  labelW: number;
+  labelH: number;
+  labelAlign: 'left' | 'center';
+} {
+  if (cfg.isHorizontal) {
+    const iconSize = Math.max(cfg.hMinIcon, Math.min(cfg.hMaxIcon, w.height - cfg.hIconPad));
+    const iconX = w.x + cfg.hIconOffset;
+    const labelH = Math.min(18, Math.max(14, w.height - cfg.hIconPad));
+    return {
+      horizontal: true,
+      iconSize,
+      iconX,
+      iconY: w.y + Math.round((w.height - iconSize) / 2),
+      labelX: iconX + iconSize + 6,
+      labelY: w.y + Math.round((w.height - labelH) / 2),
+      labelW: Math.max(24, w.width - iconSize - cfg.hLabelPad),
+      labelH,
+      labelAlign: 'left',
+    };
+  }
+  const labelH = Math.min(18, Math.max(13, Math.floor(w.height * cfg.vLabelRatio)));
+  const gap = 2;
+  const maxIconH = Math.max(cfg.vMinIcon, w.height - labelH - gap);
+  const iconSize = Math.max(
+    cfg.vMinIcon,
+    cfg.vMaxIconCap !== undefined
+      ? Math.min(cfg.vMaxIconCap, w.width - 4, maxIconH)
+      : Math.min(w.width - 4, maxIconH)
+  );
+  const topPad = Math.max(0, Math.floor((w.height - (iconSize + gap + labelH)) / 2));
+  return {
+    horizontal: false,
+    iconSize,
+    iconX: w.x + (w.width - iconSize) / 2,
+    iconY: w.y + topPad,
+    labelX: w.x + 2,
+    labelY: w.y + topPad + iconSize + gap,
+    labelW: Math.max(20, w.width - 4),
+    labelH,
+    labelAlign: 'center',
+  };
+}
+
 /**
  * Computes safe internal icon & caption geometry for BIT_BUTTON so its caption
  * never overflows below w.y + w.height regardless of button aspect ratio or scaling.
@@ -431,40 +518,17 @@ export function computeBitButtonGeometry(w: HmiWidget): {
   labelH: number;
   labelAlign: 'left' | 'center';
 } {
-  if (w.height < 64 && w.width >= w.height * 1.8) {
-    const iconSize = Math.max(20, Math.min(38, w.height - 8));
-    const iconX = w.x + 6;
-    const iconY = w.y + Math.round((w.height - iconSize) / 2);
-    const labelH = Math.min(18, Math.max(14, w.height - 8));
-    return {
-      mode: 'horizontal',
-      iconSize,
-      iconX,
-      iconY,
-      labelX: iconX + iconSize + 6,
-      labelY: w.y + Math.round((w.height - labelH) / 2),
-      labelW: Math.max(24, w.width - iconSize - 18),
-      labelH,
-      labelAlign: 'left',
-    };
-  }
-  const labelH = Math.min(18, Math.max(13, Math.floor(w.height * 0.28)));
-  const gap = 2;
-  const maxIconH = Math.max(20, w.height - labelH - gap);
-  const iconSize = Math.max(20, Math.min(w.width - 4, maxIconH));
-  const totalH = iconSize + gap + labelH;
-  const topPad = Math.max(0, Math.floor((w.height - totalH) / 2));
-  return {
-    mode: 'vertical',
-    iconSize,
-    iconX: w.x + (w.width - iconSize) / 2,
-    iconY: w.y + topPad,
-    labelX: w.x + 2,
-    labelY: w.y + topPad + iconSize + gap,
-    labelW: Math.max(20, w.width - 4),
-    labelH,
-    labelAlign: 'center',
-  };
+  const { horizontal, ...geom } = computeIconLabelGeometry(w, {
+    isHorizontal: w.height < 64 && w.width >= w.height * 1.8,
+    hMinIcon: 20,
+    hMaxIcon: 38,
+    hIconPad: 8,
+    hIconOffset: 6,
+    hLabelPad: 18,
+    vLabelRatio: 0.28,
+    vMinIcon: 20,
+  });
+  return { mode: horizontal ? 'horizontal' : 'vertical', ...geom };
 }
 
 /**
@@ -482,39 +546,18 @@ export function computeBitLampGeometry(w: HmiWidget): {
   labelH: number;
   labelAlign: 'left' | 'center';
 } {
-  const horizontal = w.width >= w.height * 2.0 || (w.height < 48 && w.width >= w.height * 1.4);
-  if (horizontal) {
-    const ledSize = Math.max(16, Math.min(36, w.height - 4));
-    const labelH = Math.min(18, Math.max(14, w.height - 4));
-    return {
-      horizontal: true,
-      ledSize,
-      ledX: w.x + 4,
-      ledY: w.y + Math.round((w.height - ledSize) / 2),
-      labelX: w.x + ledSize + 10,
-      labelY: w.y + Math.round((w.height - labelH) / 2),
-      labelW: Math.max(24, w.width - ledSize - 14),
-      labelH,
-      labelAlign: 'left',
-    };
-  }
-  const labelH = Math.min(18, Math.max(13, Math.floor(w.height * 0.32)));
-  const gap = 2;
-  const maxLedH = Math.max(18, w.height - labelH - gap);
-  const ledSize = Math.max(18, Math.min(44, w.width - 4, maxLedH));
-  const totalH = ledSize + gap + labelH;
-  const topPad = Math.max(0, Math.floor((w.height - totalH) / 2));
-  return {
-    horizontal: false,
-    ledSize,
-    ledX: w.x + (w.width - ledSize) / 2,
-    ledY: w.y + topPad,
-    labelX: w.x + 2,
-    labelY: w.y + topPad + ledSize + gap,
-    labelW: Math.max(20, w.width - 4),
-    labelH,
-    labelAlign: 'center',
-  };
+  const { iconSize, iconX, iconY, ...rest } = computeIconLabelGeometry(w, {
+    isHorizontal: w.width >= w.height * 2.0 || (w.height < 48 && w.width >= w.height * 1.4),
+    hMinIcon: 16,
+    hMaxIcon: 36,
+    hIconPad: 4,
+    hIconOffset: 4,
+    hLabelPad: 14,
+    vLabelRatio: 0.32,
+    vMinIcon: 18,
+    vMaxIconCap: 44,
+  });
+  return { ledSize: iconSize, ledX: iconX, ledY: iconY, ...rest };
 }
 
 export function getRoleCardColors(
@@ -590,7 +633,7 @@ export interface HmiVisualAuditResult {
   issues: VisualAuditIssue[];
 }
 
-const INTERACTIVE_TYPES = new Set<HmiWidgetType>([
+export const INTERACTIVE_WIDGET_TYPES = new Set<HmiWidgetType>([
   'BIT_BUTTON',
   'NUMERIC_INPUT',
   'PUMP',
@@ -678,30 +721,21 @@ function pushTextFitIssue(
   });
 }
 
-function findEnclosingPanel(screen: HmiScreen, w: HmiWidget): HmiWidget | null {
+export function findEnclosingPanel(
+  widgets: HmiWidget[],
+  w: HmiWidget,
+  panels?: HmiWidget[]
+): HmiWidget | null {
   if (w.type === 'GROUP_PANEL') return null;
+  const candidatePanels = panels ?? widgets;
   if (w.parentGroupId) {
-    const direct = screen.widgets.find((p) => p.type === 'GROUP_PANEL' && p.id === w.parentGroupId);
+    const direct = candidatePanels.find((p) => p.type === 'GROUP_PANEL' && p.id === w.parentGroupId);
     if (direct) return direct;
   }
-  const cx = w.x + w.width / 2;
-  const cy = w.y + w.height / 2;
-  let best: HmiWidget | null = null;
-  let bestArea = Infinity;
-  for (const p of screen.widgets) {
-    if (p.id === w.id || p.type !== 'GROUP_PANEL') continue;
-    if (cx >= p.x && cx <= p.x + p.width && cy >= p.y && cy <= p.y + p.height) {
-      const area = p.width * p.height;
-      if (area < bestArea) {
-        bestArea = area;
-        best = p;
-      }
-    }
-  }
-  return best;
+  return findSmallestContainingPanel(candidatePanels, w.x + w.width / 2, w.y + w.height / 2, w.id);
 }
 
-function isRectContained(
+export function isRectContained(
   child: { x: number; y: number; width: number; height: number },
   container: { x: number; y: number; width: number; height: number }
 ): boolean {
@@ -713,19 +747,56 @@ function isRectContained(
   );
 }
 
+export function rectsOverlap(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number }
+): boolean {
+  return (
+    Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 0 &&
+    Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 0
+  );
+}
+
+export function findNearestFreeSlot(
+  width: number,
+  height: number,
+  origX: number,
+  origY: number,
+  bounds: { minX: number; maxX: number; minY: number; maxY: number },
+  steps: number[],
+  isBlocked: (cand: { x: number; y: number; width: number; height: number }) => boolean
+): { x: number; y: number } | null {
+  let bestX = 0;
+  let bestY = 0;
+  let bestDist = Infinity;
+  for (const stepPx of steps) {
+    for (let y = bounds.minY; y <= bounds.maxY - height; y += stepPx) {
+      for (let x = bounds.minX; x <= bounds.maxX - width; x += stepPx) {
+        if (!isBlocked({ x, y, width, height })) {
+          const dist = Math.hypot(x - origX, y - origY);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestX = x;
+            bestY = y;
+          }
+        }
+      }
+    }
+    if (bestDist < Infinity) return { x: bestX, y: bestY };
+  }
+  return null;
+}
+
 function widgetsCollide(a: HmiWidget, b: HmiWidget): boolean {
   if (a.type === 'GROUP_PANEL' && b.type !== 'GROUP_PANEL' && isRectContained(b, a)) return false;
   if (b.type === 'GROUP_PANEL' && a.type !== 'GROUP_PANEL' && isRectContained(a, b)) return false;
-  const xOv = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
-  const yOv = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
-  return xOv > 0 && yOv > 0;
+  return rectsOverlap(a, b);
 }
 
 function repairAutoFixCollisions(screen: HmiScreen, appliedFixes: string[]): void {
   const panels = screen.widgets.filter((w) => w.type === 'GROUP_PANEL');
   const nonPanels = screen.widgets.filter((w) => w.type !== 'GROUP_PANEL');
 
-  // Check if any collision exists before touching untouched coordinates
   let hasCollision = false;
   for (let i = 0; i < screen.widgets.length && !hasCollision; i++) {
     for (let j = i + 1; j < screen.widgets.length; j++) {
@@ -744,24 +815,11 @@ function repairAutoFixCollisions(screen: HmiScreen, appliedFixes: string[]): voi
   const overlapsPlaced = (
     cand: { x: number; y: number; width: number; height: number },
     parent: HmiWidget | null
-  ): boolean => {
-    for (const o of placed) {
-      const xOv = Math.min(cand.x + cand.width, o.x + o.width) - Math.max(cand.x, o.x);
-      const yOv = Math.min(cand.y + cand.height, o.y + o.height) - Math.max(cand.y, o.y);
-      if (xOv > 0 && yOv > 0) return true;
-    }
-    if (!parent) {
-      for (const p of panels) {
-        const xOv = Math.min(cand.x + cand.width, p.x + p.width) - Math.max(cand.x, p.x);
-        const yOv = Math.min(cand.y + cand.height, p.y + p.height) - Math.max(cand.y, p.y);
-        if (xOv > 0 && yOv > 0) return true;
-      }
-    }
-    return false;
-  };
+  ): boolean =>
+    placed.some((o) => rectsOverlap(cand, o)) || (!parent && panels.some((p) => rectsOverlap(cand, p)));
 
   for (const w of ordered) {
-    const parent = findEnclosingPanel(screen, w);
+    const parent = findEnclosingPanel(screen.widgets, w, panels);
     const hdrH = parent ? getGroupPanelHeaderHeight(parent) : 0;
     const minX = parent ? parent.x + 4 : 4;
     const maxX = parent ? parent.x + parent.width - 4 : screen.width - 4;
@@ -775,41 +833,23 @@ function repairAutoFixCollisions(screen: HmiScreen, appliedFixes: string[]): voi
     w.y = Math.max(minY, Math.min(w.y, Math.max(minY, maxY - w.height)));
 
     if (overlapsPlaced(w, parent)) {
-      let bestX = w.x;
-      let bestY = w.y;
-      let bestDist = Infinity;
-
+      let moved = false;
       // Prefer shifting straight down first to preserve column alignment
       for (let y = w.y + 2; y <= maxY - w.height; y += 2) {
         if (!overlapsPlaced({ x: w.x, y, width: w.width, height: w.height }, parent)) {
-          bestX = w.x;
-          bestY = y;
-          bestDist = Math.abs(y - origY);
+          w.y = y;
+          moved = true;
           break;
         }
       }
-
-      if (bestDist === Infinity) {
-        for (const step of [8, 4, 2]) {
-          for (let y = minY; y <= maxY - w.height; y += step) {
-            for (let x = minX; x <= maxX - w.width; x += step) {
-              if (!overlapsPlaced({ x, y, width: w.width, height: w.height }, parent)) {
-                const dist = Math.hypot(x - origX, y - origY);
-                if (dist < bestDist) {
-                  bestDist = dist;
-                  bestX = x;
-                  bestY = y;
-                }
-              }
-            }
-          }
-          if (bestDist < Infinity) break;
+      if (!moved) {
+        const slot = findNearestFreeSlot(w.width, w.height, origX, origY, { minX, maxX, minY, maxY }, [8, 4, 2], (cand) =>
+          overlapsPlaced(cand, parent)
+        );
+        if (slot) {
+          w.x = slot.x;
+          w.y = slot.y;
         }
-      }
-
-      if (bestDist < Infinity) {
-        w.x = bestX;
-        w.y = bestY;
       }
     }
 
@@ -899,6 +939,302 @@ function isAnalogProcessWidget(w: HmiWidget, tag?: TagDefinition): boolean {
   return false;
 }
 
+interface ContrastCheckSpec {
+  fg: string;
+  bg: string;
+  subject: string;
+  propHint: string;
+  fixKey: 'color' | 'labelColor';
+  mirrorColor?: boolean;
+}
+
+interface TextFitCheckSpec {
+  text: string;
+  defaultSize: number;
+  availW: number;
+  bold: boolean;
+  auditWarn: number;
+  auditErr: number;
+  fixWarn: number;
+  slotLabel: string;
+}
+
+function getOverlappingHeaderPanel(w: HmiWidget, panels: HmiWidget[]): { panel: HmiWidget; hdrH: number } | null {
+  if (w.type === 'GROUP_PANEL') return null;
+  for (const panel of panels) {
+    const hdrH = getGroupPanelHeaderHeight(panel);
+    if (hdrH <= 0 || !panel.label) continue;
+    if (isRectContained(w, panel) && w.y < panel.y + hdrH) {
+      return { panel, hdrH };
+    }
+  }
+  return null;
+}
+
+function resolveWidgetTypographyChecks(
+  screen: HmiScreen,
+  theme: HmiThemeTokens,
+  w: HmiWidget,
+  surface: WidgetSurfaceContext
+): {
+  contrast: ContrastCheckSpec[];
+  textFit?: TextFitCheckSpec;
+  subElementOverflowMsg?: { bottomY: number; remediation: string };
+} {
+  const props = w.props;
+  if (w.type === 'GROUP_PANEL') {
+    if (!w.label) return { contrast: [] };
+    const pCols = getGroupPanelColors(w, theme);
+    const isBanner = pCols.isDarkBar || props?.theme === 'light_banner';
+    return {
+      contrast: [
+        {
+          fg: readHexProp(props, 'color') ?? pCols.headerText,
+          bg: pCols.headerBg,
+          subject: 'title',
+          propHint: 'props.color',
+          fixKey: 'color',
+        },
+      ],
+      textFit: {
+        text: w.label,
+        defaultSize: isBanner ? 14 : 11,
+        availW: isBanner ? computeBannerTitleAvailableWidth(screen, w) : Math.max(60, w.width - 20),
+        bold: true,
+        auditWarn: 1.15,
+        auditErr: 1.45,
+        fixWarn: 1.1,
+        slotLabel: 'header width',
+      },
+    };
+  }
+  if (w.type === 'LABEL') {
+    if (props?.customImageBase64 || props?.nativeSymbol === 'HWClock4') return { contrast: [] };
+    return {
+      contrast: [
+        {
+          fg: readHexProp(props, 'color') ?? surface.defaultTextColor,
+          bg: readHexProp(props, 'backgroundColor') ?? surface.surfaceBg,
+          subject: 'text',
+          propHint: 'props.color',
+          fixKey: 'color',
+        },
+      ],
+      textFit: {
+        text: w.label,
+        defaultSize: 12,
+        availW: Math.max(16, w.width),
+        bold: props?.bold !== false,
+        auditWarn: 1.15,
+        auditErr: 1.45,
+        fixWarn: 1.1,
+        slotLabel: 'widget width',
+      },
+    };
+  }
+  if (w.type === 'BIT_LAMP' || w.type === 'BIT_BUTTON') {
+    const isLamp = w.type === 'BIT_LAMP';
+    const lampGeom = isLamp ? computeBitLampGeometry(w) : null;
+    const geom = lampGeom ?? computeBitButtonGeometry(w);
+    return {
+      contrast: [
+        {
+          fg: readHexProp(props, 'labelColor', 'color') ?? surface.defaultTextColor,
+          bg: surface.surfaceBg,
+          subject: isLamp ? 'label' : 'caption',
+          propHint: 'props.labelColor',
+          fixKey: 'labelColor',
+          mirrorColor: true,
+        },
+      ],
+      textFit: {
+        text: w.label,
+        defaultSize: lampGeom?.horizontal ? 11 : 10,
+        availW: geom.labelW,
+        bold: true,
+        auditWarn: isLamp ? 1.2 : 1.25,
+        auditErr: isLamp ? 1.55 : 1.6,
+        fixWarn: 1.15,
+        slotLabel: isLamp ? 'label slot width' : 'button width',
+      },
+      ...(geom.labelY + geom.labelH > w.y + w.height + 1
+        ? {
+            subElementOverflowMsg: {
+              bottomY: geom.labelY + geom.labelH,
+              remediation: isLamp
+                ? `Increase height of "${w.id}" to >= 40px or widen for horizontal layout.`
+                : `Increase height of "${w.id}" to >= 56px.`,
+            },
+          }
+        : {}),
+    };
+  }
+  if (w.type === 'NAV_BAR') {
+    const navBg =
+      readHexProp(props, 'backgroundColor') ?? (Boolean(props?.active) ? theme.navActiveBg : theme.navBg);
+    return {
+      contrast: [
+        {
+          fg: readHexProp(props, 'color') ?? theme.navText,
+          bg: navBg,
+          subject: 'text',
+          propHint: 'props.color',
+          fixKey: 'color',
+        },
+      ],
+      textFit: {
+        text: w.label,
+        defaultSize: 12,
+        availW: Math.max(24, w.width - 12),
+        bold: true,
+        auditWarn: 1.2,
+        auditErr: 1.55,
+        fixWarn: 1.15,
+        slotLabel: 'tab width',
+      },
+    };
+  }
+  if (w.type === 'NUMERIC_DISPLAY' || w.type === 'NUMERIC_INPUT' || w.type === 'MULTI_STATE_INDICATOR') {
+    const cardCols = getRoleCardColors(w.visualRole, theme);
+    const isMulti = w.type === 'MULTI_STATE_INDICATOR';
+    const boxBg = readHexProp(props, 'backgroundColor') ?? (isMulti ? '#1E293B' : cardCols.fill);
+    const valFg = readHexProp(props, 'color') ?? (isMulti ? '#F8FAFC' : cardCols.valueColor);
+    return {
+      contrast: [
+        {
+          fg: readHexProp(props, 'labelColor') ?? surface.secondaryTextColor,
+          bg: surface.surfaceBg,
+          subject: 'label',
+          propHint: 'props.labelColor',
+          fixKey: 'labelColor',
+        },
+        {
+          fg: valFg,
+          bg: boxBg,
+          subject: 'value',
+          propHint: 'props.color',
+          fixKey: 'color',
+        },
+      ],
+      textFit: {
+        text: w.label,
+        defaultSize: 10,
+        availW: Math.max(30, w.width - 8),
+        bold: true,
+        auditWarn: 1.25,
+        auditErr: 1.65,
+        fixWarn: 1.2,
+        slotLabel: 'card width',
+      },
+    };
+  }
+  if (w.type === 'GAUGE' || w.type === 'BAR_GRAPH') {
+    return {
+      contrast: [
+        {
+          fg: readHexProp(props, 'labelColor', 'color') ?? surface.defaultTextColor,
+          bg: surface.surfaceBg,
+          subject: 'title',
+          propHint: 'props.labelColor',
+          fixKey: 'labelColor',
+          mirrorColor: true,
+        },
+      ],
+      textFit: {
+        text: `${w.label}${w.unit ? ` (${w.unit})` : ''}`,
+        defaultSize: 11,
+        availW: Math.max(30, w.width - 4),
+        bold: true,
+        auditWarn: 1.2,
+        auditErr: 1.55,
+        fixWarn: 1.15,
+        slotLabel: 'widget width',
+      },
+    };
+  }
+  const simpleHeaderSpecs: Partial<
+    Record<HmiWidgetType, { defaultFg: string; bg: string; subject: string; inset: number; slotLabel: string }>
+  > = {
+    STATION: { defaultFg: '#F8FAFC', bg: '#334155', subject: 'header', inset: 16, slotLabel: 'station header width' },
+    RECIPE_SELECTOR: {
+      defaultFg: theme.panelHeaderText,
+      bg: theme.panelHeaderBg,
+      subject: 'header',
+      inset: 16,
+      slotLabel: 'recipe header width',
+    },
+    CAMERA_VIEW: { defaultFg: '#F8FAFC', bg: '#0F172A', subject: 'caption', inset: 20, slotLabel: 'camera caption width' },
+    FACEPLATE_INSTANCE: {
+      defaultFg: theme.darkHeaderText,
+      bg: theme.darkHeaderBg,
+      subject: 'header',
+      inset: 16,
+      slotLabel: 'faceplate header width',
+    },
+  };
+  const hdrSpec = simpleHeaderSpecs[w.type];
+  if (hdrSpec) {
+    return {
+      contrast: [
+        {
+          fg: readHexProp(props, 'color') ?? hdrSpec.defaultFg,
+          bg: hdrSpec.bg,
+          subject: hdrSpec.subject,
+          propHint: 'props.color',
+          fixKey: 'color',
+        },
+      ],
+      textFit: {
+        text: w.label,
+        defaultSize: 11,
+        availW: Math.max(w.type === 'STATION' ? 24 : w.type === 'CAMERA_VIEW' ? 40 : 30, w.width - hdrSpec.inset),
+        bold: true,
+        auditWarn: 1.2,
+        auditErr: 1.55,
+        fixWarn: 1.15,
+        slotLabel: hdrSpec.slotLabel,
+      },
+    };
+  }
+  if (
+    w.type === 'PUMP' ||
+    w.type === 'VALVE' ||
+    w.type === 'TANK' ||
+    w.type === 'CONVEYOR' ||
+    w.type === 'ACTUATOR'
+  ) {
+    const explicitFg = readHexProp(props, 'labelColor', 'color');
+    return {
+      contrast: explicitFg
+        ? [
+            {
+              fg: explicitFg,
+              bg: surface.surfaceBg,
+              subject: 'label',
+              propHint: 'props.labelColor',
+              fixKey: 'labelColor',
+              mirrorColor: true,
+            },
+          ]
+        : [],
+    };
+  }
+  if (w.type === 'PIPELINE' && w.label && w.width >= 40 && w.height >= 16) {
+    return {
+      contrast: [
+        {
+          fg: readHexProp(props, 'color') ?? '#0F172A',
+          bg: '#94A3B8',
+          subject: 'label',
+          propHint: 'props.color',
+          fixKey: 'color',
+        },
+      ],
+    };
+  }
+  return { contrast: [] };
+}
+
 /**
  * Concrete pass/fail visual readability, ergonomics & evidence-tagged human-factors
  * audit for an HMI screen.
@@ -924,29 +1260,23 @@ export function auditHmiScreenDesign(
 
   for (const w of screen.widgets) {
     // 1. Check child overlap with titled GROUP_PANEL header strip
-    if (w.type !== 'GROUP_PANEL') {
-      for (const panel of panels) {
-        const hdrH = getGroupPanelHeaderHeight(panel);
-        if (hdrH <= 0 || !panel.label) continue;
-        const horizontallyInside = w.x >= panel.x && w.x + w.width <= panel.x + panel.width;
-        const verticallyInsidePanel = w.y >= panel.y && w.y + w.height <= panel.y + panel.height;
-        if (horizontallyInside && verticallyInsidePanel && w.y < panel.y + hdrH) {
-          issues.push({
-            code: 'HMI-VIS-PANEL-HEADER-OVERLAP',
-            severity: 'ERROR',
-            evidenceBasis: 'EMPIRICAL_FACT',
-            widgetId: w.id,
-            widgetType: w.type,
-            message: `Widget "${w.id}" (y=${w.y}) overlaps the top ${hdrH}px title bar of GROUP_PANEL "${panel.id}" (header ends at y=${panel.y + hdrH}).`,
-            measured: { widgetY: w.y, panelHeaderBottom: panel.y + hdrH, overlapPx: panel.y + hdrH - w.y },
-            remediation: `Move widget "${w.id}" down to y >= ${panel.y + hdrH + 4} or run haiwell_hmi_design_audit with autoFix=true.`,
-          });
-        }
-      }
+    const hdrOverlap = getOverlappingHeaderPanel(w, panels);
+    if (hdrOverlap) {
+      const { panel, hdrH } = hdrOverlap;
+      issues.push({
+        code: 'HMI-VIS-PANEL-HEADER-OVERLAP',
+        severity: 'ERROR',
+        evidenceBasis: 'EMPIRICAL_FACT',
+        widgetId: w.id,
+        widgetType: w.type,
+        message: `Widget "${w.id}" (y=${w.y}) overlaps the top ${hdrH}px title bar of GROUP_PANEL "${panel.id}" (header ends at y=${panel.y + hdrH}).`,
+        measured: { widgetY: w.y, panelHeaderBottom: panel.y + hdrH, overlapPx: panel.y + hdrH - w.y },
+        remediation: `Move widget "${w.id}" down to y >= ${panel.y + hdrH + 4} or run haiwell_hmi_design_audit with autoFix=true.`,
+      });
     }
 
     // 2. Touch target size check
-    if ((INTERACTIVE_TYPES.has(w.type) || w.writeEnabled) && (w.width < 44 || w.height < 44)) {
+    if ((INTERACTIVE_WIDGET_TYPES.has(w.type) || w.writeEnabled) && (w.width < 44 || w.height < 44)) {
       issues.push({
         code: 'HMI-VIS-TOUCH-TARGET',
         severity: isTouchPanel ? 'ERROR' : 'WARNING',
@@ -960,173 +1290,6 @@ export function auditHmiScreenDesign(
     }
 
     // 3. Contrast & text-width checks per widget type
-    const surface = resolveWidgetSurfaceContext(screen, w);
-
-    if (w.type === 'GROUP_PANEL') {
-      if (!w.label) continue;
-      const pCols = getGroupPanelColors(w, theme);
-      const explicitFg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined);
-      const fg = explicitFg ?? pCols.headerText;
-      pushContrastIssue(issues, w, fg, pCols.headerBg, 'title', 'props.color');
-
-      const fontSize = typeof w.props?.fontSize === 'number'
-        ? w.props.fontSize
-        : pCols.isDarkBar || w.props?.theme === 'light_banner' ? 14 : 11;
-      const availW = pCols.isDarkBar || w.props?.theme === 'light_banner'
-        ? computeBannerTitleAvailableWidth(screen, w)
-        : Math.max(60, w.width - 20);
-      pushTextFitIssue(issues, w, w.label, fontSize, availW, true, 1.15, 1.45, 'header width');
-      continue;
-    }
-
-    if (w.type === 'LABEL') {
-      if (w.props?.customImageBase64 || w.props?.nativeSymbol === 'HWClock4') continue;
-      const bg = normalizeHexColor(typeof w.props?.backgroundColor === 'string' ? w.props.backgroundColor : undefined) ?? surface.surfaceBg;
-      const fg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? surface.defaultTextColor;
-      pushContrastIssue(issues, w, fg, bg, 'text', 'props.color');
-
-      const fontSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 12;
-      const bold = w.props?.bold !== false;
-      pushTextFitIssue(issues, w, w.label, fontSize, Math.max(16, w.width), bold, 1.15, 1.45, 'widget width');
-      continue;
-    }
-
-    if (w.type === 'BIT_LAMP') {
-      const explicitFg = normalizeHexColor(
-        typeof w.props?.labelColor === 'string'
-          ? w.props.labelColor
-          : typeof w.props?.color === 'string'
-            ? w.props.color
-            : undefined
-      );
-      const fg = explicitFg ?? surface.defaultTextColor;
-      pushContrastIssue(issues, w, fg, surface.surfaceBg, 'label', 'props.labelColor');
-
-      const geom = computeBitLampGeometry(w);
-      if (geom.labelY + geom.labelH > w.y + w.height + 1) {
-        issues.push({
-          code: 'HMI-VIS-SUBELEMENT-OVERFLOW',
-          severity: 'ERROR',
-          evidenceBasis: 'EMPIRICAL_FACT',
-          widgetId: w.id,
-          widgetType: w.type,
-          message: `BIT_LAMP "${w.id}" caption overflows bottom edge of widget.`,
-          measured: { bottomY: geom.labelY + geom.labelH, widgetBottom: w.y + w.height },
-          remediation: `Increase height of "${w.id}" to >= 40px or widen for horizontal layout.`,
-        });
-      }
-      const fontSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : geom.horizontal ? 11 : 10;
-      pushTextFitIssue(issues, w, w.label, fontSize, geom.labelW, true, 1.2, 1.55, 'label slot width');
-      continue;
-    }
-
-    if (w.type === 'BIT_BUTTON') {
-      const explicitFg = normalizeHexColor(
-        typeof w.props?.labelColor === 'string'
-          ? w.props.labelColor
-          : typeof w.props?.color === 'string'
-            ? w.props.color
-            : undefined
-      );
-      const fg = explicitFg ?? surface.defaultTextColor;
-      pushContrastIssue(issues, w, fg, surface.surfaceBg, 'caption', 'props.labelColor');
-
-      const geom = computeBitButtonGeometry(w);
-      if (geom.labelY + geom.labelH > w.y + w.height + 1) {
-        issues.push({
-          code: 'HMI-VIS-SUBELEMENT-OVERFLOW',
-          severity: 'ERROR',
-          evidenceBasis: 'EMPIRICAL_FACT',
-          widgetId: w.id,
-          widgetType: w.type,
-          message: `BIT_BUTTON "${w.id}" caption overflows bottom edge of widget.`,
-          measured: { bottomY: geom.labelY + geom.labelH, widgetBottom: w.y + w.height },
-          remediation: `Increase height of "${w.id}" to >= 56px.`,
-        });
-      }
-      const fontSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 10;
-      pushTextFitIssue(issues, w, w.label, fontSize, geom.labelW, true, 1.25, 1.6, 'button width');
-      continue;
-    }
-
-    if (w.type === 'NAV_BAR') {
-      const activeNav = Boolean(w.props?.active);
-      const navBg = normalizeHexColor(typeof w.props?.backgroundColor === 'string' ? w.props.backgroundColor : undefined)
-        ?? (activeNav ? theme.navActiveBg : theme.navBg);
-      const fg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? theme.navText;
-      pushContrastIssue(issues, w, fg, navBg, 'text', 'props.color');
-
-      const fontSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 12;
-      const availW = Math.max(24, w.width - 12);
-      pushTextFitIssue(issues, w, w.label, fontSize, availW, true, 1.2, 1.55, 'tab width');
-      continue;
-    }
-
-    if (w.type === 'NUMERIC_DISPLAY' || w.type === 'NUMERIC_INPUT' || w.type === 'MULTI_STATE_INDICATOR') {
-      const explicitLabelFg = normalizeHexColor(typeof w.props?.labelColor === 'string' ? w.props.labelColor : undefined);
-      const labelFg = explicitLabelFg ?? surface.secondaryTextColor;
-      pushContrastIssue(issues, w, labelFg, surface.surfaceBg, 'label', 'props.labelColor');
-
-      const cardCols = getRoleCardColors(w.visualRole, theme);
-      const defaultBoxBg = w.type === 'MULTI_STATE_INDICATOR' ? '#1E293B' : cardCols.fill;
-      const defaultValFg = w.type === 'MULTI_STATE_INDICATOR' ? '#F8FAFC' : cardCols.valueColor;
-      const boxBg = normalizeHexColor(typeof w.props?.backgroundColor === 'string' ? w.props.backgroundColor : undefined) ?? defaultBoxBg;
-      const valFg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? defaultValFg;
-      pushContrastIssue(issues, w, valFg, boxBg, 'value', 'props.color');
-
-      const fontSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 10;
-      const availW = Math.max(30, w.width - 8);
-      pushTextFitIssue(issues, w, w.label, fontSize, availW, true, 1.25, 1.65, 'card width');
-      continue;
-    }
-
-    if (w.type === 'GAUGE' || w.type === 'BAR_GRAPH') {
-      const title = `${w.label}${w.unit ? ` (${w.unit})` : ''}`;
-      const fg = normalizeHexColor(
-        typeof w.props?.labelColor === 'string'
-          ? w.props.labelColor
-          : typeof w.props?.color === 'string'
-            ? w.props.color
-            : undefined
-      ) ?? surface.defaultTextColor;
-      pushContrastIssue(issues, w, fg, surface.surfaceBg, 'title', 'props.labelColor');
-      const fontSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 11;
-      pushTextFitIssue(issues, w, title, fontSize, Math.max(30, w.width - 4), true, 1.2, 1.55, 'widget width');
-      continue;
-    }
-
-    if (w.type === 'STATION') {
-      const fg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? '#F8FAFC';
-      pushContrastIssue(issues, w, fg, '#334155', 'header', 'props.color');
-      const fontSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 11;
-      pushTextFitIssue(issues, w, w.label, fontSize, Math.max(24, w.width - 16), true, 1.2, 1.55, 'station header width');
-      continue;
-    }
-
-    if (w.type === 'RECIPE_SELECTOR') {
-      const fg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? theme.panelHeaderText;
-      pushContrastIssue(issues, w, fg, theme.panelHeaderBg, 'header', 'props.color');
-      const fontSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 11;
-      pushTextFitIssue(issues, w, w.label, fontSize, Math.max(30, w.width - 16), true, 1.2, 1.55, 'recipe header width');
-      continue;
-    }
-
-    if (w.type === 'CAMERA_VIEW') {
-      const fg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? '#F8FAFC';
-      pushContrastIssue(issues, w, fg, '#0F172A', 'caption', 'props.color');
-      const fontSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 11;
-      pushTextFitIssue(issues, w, w.label, fontSize, Math.max(40, w.width - 20), true, 1.2, 1.55, 'camera caption width');
-      continue;
-    }
-
-    if (w.type === 'FACEPLATE_INSTANCE') {
-      const fg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? theme.darkHeaderText;
-      pushContrastIssue(issues, w, fg, theme.darkHeaderBg, 'header', 'props.color');
-      const fontSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : 11;
-      pushTextFitIssue(issues, w, w.label, fontSize, Math.max(30, w.width - 16), true, 1.2, 1.55, 'faceplate header width');
-      continue;
-    }
-
     if (w.type === 'ALARM_BANNER' || w.type === 'TREND_CHART' || w.type === 'DATA_TABLE') {
       if (w.width < 120 || w.height < 36) {
         issues.push({
@@ -1147,29 +1310,27 @@ export function auditHmiScreenDesign(
       continue;
     }
 
-    if (
-      w.type === 'PUMP' ||
-      w.type === 'VALVE' ||
-      w.type === 'TANK' ||
-      w.type === 'CONVEYOR' ||
-      w.type === 'ACTUATOR'
-    ) {
-      const explicitFg = normalizeHexColor(
-        typeof w.props?.labelColor === 'string'
-          ? w.props.labelColor
-          : typeof w.props?.color === 'string'
-            ? w.props.color
-            : undefined
-      );
-      if (explicitFg) {
-        pushContrastIssue(issues, w, explicitFg, surface.surfaceBg, 'label', 'props.labelColor');
-      }
-      continue;
+    const surface = resolveWidgetSurfaceContext(screen, w);
+    const checks = resolveWidgetTypographyChecks(screen, theme, w, surface);
+    for (const c of checks.contrast) {
+      pushContrastIssue(issues, w, c.fg, c.bg, c.subject, c.propHint);
     }
-
-    if (w.type === 'PIPELINE' && w.label && w.width >= 40 && w.height >= 16) {
-      const explicitFg = normalizeHexColor(typeof w.props?.color === 'string' ? w.props.color : undefined) ?? '#0F172A';
-      pushContrastIssue(issues, w, explicitFg, '#94A3B8', 'label', 'props.color');
+    if (checks.subElementOverflowMsg) {
+      issues.push({
+        code: 'HMI-VIS-SUBELEMENT-OVERFLOW',
+        severity: 'ERROR',
+        evidenceBasis: 'EMPIRICAL_FACT',
+        widgetId: w.id,
+        widgetType: w.type,
+        message: `${w.type} "${w.id}" caption overflows bottom edge of widget.`,
+        measured: { bottomY: checks.subElementOverflowMsg.bottomY, widgetBottom: w.y + w.height },
+        remediation: checks.subElementOverflowMsg.remediation,
+      });
+    }
+    if (checks.textFit) {
+      const tf = checks.textFit;
+      const fontSize = typeof w.props?.fontSize === 'number' ? w.props.fontSize : tf.defaultSize;
+      pushTextFitIssue(issues, w, tf.text, fontSize, tf.availW, tf.bold, tf.auditWarn, tf.auditErr, tf.slotLabel);
     }
   }
 
@@ -1203,10 +1364,7 @@ export function auditHmiScreenDesign(
   const decorativeAlarmWidgets = nonPanels.filter((w) => {
     if (w.type === 'ALARM_BANNER') return false;
     if (w.visualRole === 'DANGER_ACTION' || w.visualRole === 'WARNING_ACTION') return false;
-    const explicitBg = normalizeHexColor(
-      typeof w.props?.backgroundColor === 'string' ? w.props.backgroundColor : undefined
-    );
-    return isSaturatedAlarmHue(explicitBg);
+    return isSaturatedAlarmHue(readHexProp(w.props, 'backgroundColor'));
   });
   if (decorativeAlarmWidgets.length >= 2) {
     issues.push({
@@ -1372,73 +1530,51 @@ export function autoFixHmiScreenDesign(
   let geometryChanged = false;
 
   for (const w of cloned.widgets) {
-    const parent = findEnclosingPanel(cloned, w);
+    const parent = findEnclosingPanel(cloned.widgets, w, panels);
     const parentMaxX = parent ? parent.x + parent.width - 4 : cloned.width;
     const parentMaxY = parent ? parent.y + parent.height - 4 : cloned.height;
 
     // 1. Nudge widgets overlapping a titled GROUP_PANEL header bar
-    if (w.type !== 'GROUP_PANEL') {
-      for (const panel of panels) {
-        const hdrH = getGroupPanelHeaderHeight(panel);
-        if (hdrH <= 0 || !panel.label) continue;
-        const horizontallyInside = w.x >= panel.x && w.x + w.width <= panel.x + panel.width;
-        const verticallyInside = w.y >= panel.y && w.y + w.height <= panel.y + panel.height;
-        if (horizontallyInside && verticallyInside && w.y < panel.y + hdrH) {
-          const targetY = panel.y + hdrH + 4;
-          const maxBottom = panel.y + panel.height - 4;
-          if (targetY + w.height <= maxBottom) {
-            w.y = targetY;
-            geometryChanged = true;
-            appliedFixes.push(`Moved "${w.id}" down to y=${targetY} below GROUP_PANEL "${panel.id}" header.`);
-          } else if (maxBottom - targetY >= 24) {
-            w.y = targetY;
-            w.height = Math.max(24, maxBottom - targetY);
-            geometryChanged = true;
-            appliedFixes.push(`Moved and trimmed "${w.id}" inside GROUP_PANEL "${panel.id}" body (y=${w.y}, h=${w.height}).`);
-          }
-        }
+    const hdrOverlap = getOverlappingHeaderPanel(w, panels);
+    if (hdrOverlap) {
+      const { panel, hdrH } = hdrOverlap;
+      const targetY = panel.y + hdrH + 4;
+      const maxBottom = panel.y + panel.height - 4;
+      if (targetY + w.height <= maxBottom) {
+        w.y = targetY;
+        geometryChanged = true;
+        appliedFixes.push(`Moved "${w.id}" down to y=${targetY} below GROUP_PANEL "${panel.id}" header.`);
+      } else if (maxBottom - targetY >= 24) {
+        w.y = targetY;
+        w.height = Math.max(24, maxBottom - targetY);
+        geometryChanged = true;
+        appliedFixes.push(`Moved and trimmed "${w.id}" inside GROUP_PANEL "${panel.id}" body (y=${w.y}, h=${w.height}).`);
       }
     }
 
     // 2. Repair sub-element caption overflow on compact BIT_LAMP / BIT_BUTTON
-    if (w.type === 'BIT_LAMP') {
-      const geom = computeBitLampGeometry(w);
+    if (w.type === 'BIT_LAMP' || w.type === 'BIT_BUTTON') {
+      const isLamp = w.type === 'BIT_LAMP';
+      const geom = isLamp ? computeBitLampGeometry(w) : computeBitButtonGeometry(w);
       if (geom.labelY + geom.labelH > w.y + w.height + 1) {
-        const neededH = Math.max(40, geom.labelY + geom.labelH - w.y);
+        const neededH = Math.max(isLamp ? 40 : 56, geom.labelY + geom.labelH - w.y);
         if (w.y + neededH <= parentMaxY) {
           w.height = neededH;
           geometryChanged = true;
-          appliedFixes.push(`Expanded BIT_LAMP "${w.id}" height to ${w.height}px to prevent caption overflow.`);
+          appliedFixes.push(`Expanded ${w.type} "${w.id}" height to ${w.height}px to prevent caption overflow.`);
         } else {
-          const neededW = Math.ceil(w.height * 1.45);
+          const neededW = Math.ceil(w.height * (isLamp ? 1.45 : 1.85));
           if (w.x + neededW <= parentMaxX) {
             w.width = Math.max(w.width, neededW);
             geometryChanged = true;
-            appliedFixes.push(`Widened BIT_LAMP "${w.id}" to ${w.width}px for horizontal layout to prevent caption overflow.`);
-          }
-        }
-      }
-    } else if (w.type === 'BIT_BUTTON') {
-      const geom = computeBitButtonGeometry(w);
-      if (geom.labelY + geom.labelH > w.y + w.height + 1) {
-        const neededH = Math.max(56, geom.labelY + geom.labelH - w.y);
-        if (w.y + neededH <= parentMaxY) {
-          w.height = neededH;
-          geometryChanged = true;
-          appliedFixes.push(`Expanded BIT_BUTTON "${w.id}" height to ${w.height}px to prevent caption overflow.`);
-        } else {
-          const neededW = Math.ceil(w.height * 1.85);
-          if (w.x + neededW <= parentMaxX) {
-            w.width = Math.max(w.width, neededW);
-            geometryChanged = true;
-            appliedFixes.push(`Widened BIT_BUTTON "${w.id}" to ${w.width}px for horizontal layout to prevent caption overflow.`);
+            appliedFixes.push(`Widened ${w.type} "${w.id}" to ${w.width}px for horizontal layout to prevent caption overflow.`);
           }
         }
       }
     }
 
     // 3. Repair touch targets on touch panels (respecting enclosing panel bounds)
-    if (isTouchPanel && (INTERACTIVE_TYPES.has(w.type) || w.writeEnabled)) {
+    if (isTouchPanel && (INTERACTIVE_WIDGET_TYPES.has(w.type) || w.writeEnabled)) {
       if (w.width < 44 && w.x + 44 <= parentMaxX) {
         w.width = 44;
         geometryChanged = true;
@@ -1461,185 +1597,31 @@ export function autoFixHmiScreenDesign(
   for (const w of cloned.widgets) {
     const surface = resolveWidgetSurfaceContext(cloned, w);
     const props = w.props ? { ...w.props } : {};
+    const checks = resolveWidgetTypographyChecks(cloned, theme, w, surface);
     let propsChanged = false;
 
-    const fitFontProp = (
-      text: string,
-      availW: number,
-      defaultSize: number,
-      warnFactor: number,
-      bold = true
-    ) => {
-      if (!text) return;
-      const curSize = typeof props.fontSize === 'number' ? props.fontSize : defaultSize;
-      if (estimateTextWidthPx(text, curSize, bold) > availW * warnFactor) {
-        const fitted = fitFontSizeToWidth(text, availW, curSize, 8, bold);
+    for (const c of checks.contrast) {
+      if (contrastRatio(c.fg, c.bg) < 4.5) {
+        const fixed = pickReadableTextColor(c.bg);
+        props[c.fixKey] = fixed;
+        if (c.mirrorColor && typeof props.color === 'string') {
+          props.color = fixed;
+        }
+        propsChanged = true;
+        appliedFixes.push(`Fixed ${w.type} "${w.id}" ${c.subject} color ${c.fg} -> ${fixed} on ${c.bg}.`);
+      }
+    }
+
+    if (checks.textFit && checks.textFit.text) {
+      const tf = checks.textFit;
+      const curSize = typeof props.fontSize === 'number' ? props.fontSize : tf.defaultSize;
+      if (estimateTextWidthPx(tf.text, curSize, tf.bold) > tf.availW * tf.fixWarn) {
+        const fitted = fitFontSizeToWidth(tf.text, tf.availW, curSize, 8, tf.bold);
         if (fitted < curSize) {
           props.fontSize = fitted;
           propsChanged = true;
-          appliedFixes.push(`Scaled ${w.type} "${w.id}" fontSize ${curSize} -> ${fitted}px to fit ${availW}px.`);
+          appliedFixes.push(`Scaled ${w.type} "${w.id}" fontSize ${curSize} -> ${fitted}px to fit ${tf.availW}px.`);
         }
-      }
-    };
-
-    if (w.type === 'GROUP_PANEL' && w.label) {
-      const pCols = getGroupPanelColors(w, theme);
-      const explicitFg = normalizeHexColor(typeof props.color === 'string' ? props.color : undefined);
-      const fg = explicitFg ?? pCols.headerText;
-      if (contrastRatio(fg, pCols.headerBg) < 4.5) {
-        const fixed = pickReadableTextColor(pCols.headerBg);
-        props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed GROUP_PANEL "${w.id}" title color ${fg} -> ${fixed} on ${pCols.headerBg}.`);
-      }
-      const isBanner = pCols.isDarkBar || w.props?.theme === 'light_banner';
-      const availW = isBanner ? computeBannerTitleAvailableWidth(cloned, w) : Math.max(60, w.width - 20);
-      fitFontProp(w.label, availW, isBanner ? 14 : 11, 1.1, true);
-    } else if (w.type === 'LABEL' && !props.customImageBase64 && props.nativeSymbol !== 'HWClock4') {
-      const bg = normalizeHexColor(typeof props.backgroundColor === 'string' ? props.backgroundColor : undefined) ?? surface.surfaceBg;
-      const fg = normalizeHexColor(typeof props.color === 'string' ? props.color : undefined) ?? surface.defaultTextColor;
-      if (contrastRatio(fg, bg) < 4.5) {
-        const fixed = pickReadableTextColor(bg);
-        props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed LABEL "${w.id}" color ${fg} -> ${fixed} on ${bg}.`);
-      }
-      const bold = props.bold !== false;
-      fitFontProp(w.label, Math.max(16, w.width), 12, 1.1, bold);
-    } else if (w.type === 'BIT_LAMP' || w.type === 'BIT_BUTTON') {
-      const explicitFg = normalizeHexColor(
-        typeof props.labelColor === 'string'
-          ? props.labelColor
-          : typeof props.color === 'string'
-            ? props.color
-            : undefined
-      );
-      const fg = explicitFg ?? surface.defaultTextColor;
-      if (contrastRatio(fg, surface.surfaceBg) < 4.5) {
-        const fixed = pickReadableTextColor(surface.surfaceBg);
-        props.labelColor = fixed;
-        if (typeof props.color === 'string') props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed ${w.type} "${w.id}" labelColor ${fg} -> ${fixed} on ${surface.surfaceBg}.`);
-      }
-      const lampGeom = w.type === 'BIT_LAMP' ? computeBitLampGeometry(w) : null;
-      const availW = lampGeom ? lampGeom.labelW : computeBitButtonGeometry(w).labelW;
-      const defaultSize = lampGeom && lampGeom.horizontal ? 11 : 10;
-      fitFontProp(w.label, availW, defaultSize, 1.15, true);
-    } else if (w.type === 'NAV_BAR') {
-      const activeNav = Boolean(props.active);
-      const navBg = normalizeHexColor(typeof props.backgroundColor === 'string' ? props.backgroundColor : undefined)
-        ?? (activeNav ? theme.navActiveBg : theme.navBg);
-      const fg = normalizeHexColor(typeof props.color === 'string' ? props.color : undefined) ?? theme.navText;
-      if (contrastRatio(fg, navBg) < 4.5) {
-        const fixed = pickReadableTextColor(navBg);
-        props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed NAV_BAR "${w.id}" text color ${fg} -> ${fixed} on ${navBg}.`);
-      }
-      fitFontProp(w.label, Math.max(24, w.width - 12), 12, 1.15, true);
-    } else if (w.type === 'NUMERIC_DISPLAY' || w.type === 'NUMERIC_INPUT' || w.type === 'MULTI_STATE_INDICATOR') {
-      const explicitLabelFg = normalizeHexColor(typeof props.labelColor === 'string' ? props.labelColor : undefined);
-      const labelFg = explicitLabelFg ?? surface.secondaryTextColor;
-      if (contrastRatio(labelFg, surface.surfaceBg) < 4.5) {
-        const fixed = pickReadableTextColor(surface.surfaceBg);
-        props.labelColor = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed ${w.type} "${w.id}" labelColor ${labelFg} -> ${fixed} on ${surface.surfaceBg}.`);
-      }
-      const cardCols = getRoleCardColors(w.visualRole, theme);
-      const defaultBoxBg = w.type === 'MULTI_STATE_INDICATOR' ? '#1E293B' : cardCols.fill;
-      const defaultValFg = w.type === 'MULTI_STATE_INDICATOR' ? '#F8FAFC' : cardCols.valueColor;
-      const boxBg = normalizeHexColor(typeof props.backgroundColor === 'string' ? props.backgroundColor : undefined) ?? defaultBoxBg;
-      const valFg = normalizeHexColor(typeof props.color === 'string' ? props.color : undefined) ?? defaultValFg;
-      if (contrastRatio(valFg, boxBg) < 4.5) {
-        const fixed = pickReadableTextColor(boxBg);
-        props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed ${w.type} "${w.id}" value color ${valFg} -> ${fixed} on ${boxBg}.`);
-      }
-      fitFontProp(w.label, Math.max(30, w.width - 8), 10, 1.2, true);
-    } else if (w.type === 'GAUGE' || w.type === 'BAR_GRAPH') {
-      const fg = normalizeHexColor(
-        typeof props.labelColor === 'string'
-          ? props.labelColor
-          : typeof props.color === 'string'
-            ? props.color
-            : undefined
-      ) ?? surface.defaultTextColor;
-      if (contrastRatio(fg, surface.surfaceBg) < 4.5) {
-        const fixed = pickReadableTextColor(surface.surfaceBg);
-        props.labelColor = fixed;
-        if (typeof props.color === 'string') props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed ${w.type} "${w.id}" title color ${fg} -> ${fixed} on ${surface.surfaceBg}.`);
-      }
-      const title = `${w.label}${w.unit ? ` (${w.unit})` : ''}`;
-      fitFontProp(title, Math.max(30, w.width - 4), 11, 1.15, true);
-    } else if (w.type === 'STATION') {
-      const fg = normalizeHexColor(typeof props.color === 'string' ? props.color : undefined) ?? '#F8FAFC';
-      if (contrastRatio(fg, '#334155') < 4.5) {
-        const fixed = pickReadableTextColor('#334155');
-        props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed STATION "${w.id}" header color ${fg} -> ${fixed} on #334155.`);
-      }
-      fitFontProp(w.label, Math.max(24, w.width - 16), 11, 1.15, true);
-    } else if (w.type === 'RECIPE_SELECTOR') {
-      const fg = normalizeHexColor(typeof props.color === 'string' ? props.color : undefined) ?? theme.panelHeaderText;
-      if (contrastRatio(fg, theme.panelHeaderBg) < 4.5) {
-        const fixed = pickReadableTextColor(theme.panelHeaderBg);
-        props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed RECIPE_SELECTOR "${w.id}" header color ${fg} -> ${fixed} on ${theme.panelHeaderBg}.`);
-      }
-      fitFontProp(w.label, Math.max(30, w.width - 16), 11, 1.15, true);
-    } else if (w.type === 'CAMERA_VIEW') {
-      const fg = normalizeHexColor(typeof props.color === 'string' ? props.color : undefined) ?? '#F8FAFC';
-      if (contrastRatio(fg, '#0F172A') < 4.5) {
-        const fixed = pickReadableTextColor('#0F172A');
-        props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed CAMERA_VIEW "${w.id}" caption color ${fg} -> ${fixed} on #0F172A.`);
-      }
-      fitFontProp(w.label, Math.max(40, w.width - 20), 11, 1.15, true);
-    } else if (w.type === 'FACEPLATE_INSTANCE') {
-      const fg = normalizeHexColor(typeof props.color === 'string' ? props.color : undefined) ?? theme.darkHeaderText;
-      if (contrastRatio(fg, theme.darkHeaderBg) < 4.5) {
-        const fixed = pickReadableTextColor(theme.darkHeaderBg);
-        props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed FACEPLATE_INSTANCE "${w.id}" header color ${fg} -> ${fixed} on ${theme.darkHeaderBg}.`);
-      }
-      fitFontProp(w.label, Math.max(30, w.width - 16), 11, 1.15, true);
-    } else if (
-      w.type === 'PUMP' ||
-      w.type === 'VALVE' ||
-      w.type === 'TANK' ||
-      w.type === 'CONVEYOR' ||
-      w.type === 'ACTUATOR'
-    ) {
-      const explicitFg = normalizeHexColor(
-        typeof props.labelColor === 'string'
-          ? props.labelColor
-          : typeof props.color === 'string'
-            ? props.color
-            : undefined
-      );
-      if (explicitFg && contrastRatio(explicitFg, surface.surfaceBg) < 4.5) {
-        const fixed = pickReadableTextColor(surface.surfaceBg);
-        props.labelColor = fixed;
-        if (typeof props.color === 'string') props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed ${w.type} "${w.id}" labelColor ${explicitFg} -> ${fixed} on ${surface.surfaceBg}.`);
-      }
-    } else if (w.type === 'PIPELINE' && w.label && w.width >= 40 && w.height >= 16) {
-      const explicitFg = normalizeHexColor(typeof props.color === 'string' ? props.color : undefined) ?? '#0F172A';
-      if (contrastRatio(explicitFg, '#94A3B8') < 4.5) {
-        const fixed = pickReadableTextColor('#94A3B8');
-        props.color = fixed;
-        propsChanged = true;
-        appliedFixes.push(`Fixed PIPELINE "${w.id}" label color ${explicitFg} -> ${fixed} on #94A3B8.`);
       }
     }
 

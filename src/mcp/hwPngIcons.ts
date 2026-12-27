@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { parseHexColor } from './hmiDesignSystem';
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -68,22 +69,8 @@ export function encodeRgbaPng(
 }
 
 function parseHexRgb(hex: string): [number, number, number] {
-  const clean = (hex || '#CBD5E1').trim().replace(/^#/, '');
-  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
-    return [
-      parseInt(clean.slice(0, 2), 16),
-      parseInt(clean.slice(2, 4), 16),
-      parseInt(clean.slice(4, 6), 16),
-    ];
-  }
-  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
-    return [
-      parseInt(clean[0] + clean[0], 16),
-      parseInt(clean[1] + clean[1], 16),
-      parseInt(clean[2] + clean[2], 16),
-    ];
-  }
-  return [203, 213, 225];
+  const rgb = parseHexColor(hex);
+  return rgb ? [rgb.r, rgb.g, rgb.b] : [203, 213, 225];
 }
 
 function clampByte(v: number): number {
