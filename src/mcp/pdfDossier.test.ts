@@ -103,6 +103,9 @@ test('resolveSafePdfOutputPath blocks path traversal, non-PDF extensions, null b
   try {
     const safe1 = resolveSafePdfOutputPath('plant-dossier.pdf', tmpBase);
     assert.equal(safe1, path.join(fs.realpathSync(tmpBase), 'plant-dossier.pdf'));
+    writeBufferSafelyNoFollow(safe1, Buffer.from('first draft'));
+    writeBufferSafelyNoFollow(safe1, Buffer.from('final'));
+    assert.equal(fs.readFileSync(safe1, 'utf8'), 'final');
 
     const safe2 = resolveSafePdfOutputPath('nested/chiller_rev2.pdf', tmpBase);
     assert.equal(safe2, path.join(fs.realpathSync(tmpBase), 'nested', 'chiller_rev2.pdf'));
@@ -141,6 +144,8 @@ test('resolveSafePdfOutputPath blocks path traversal, non-PDF extensions, null b
     // O_NOFOLLOW write helper must refuse writing through a symlink directly
     assert.throws(() => writeBufferSafelyNoFollow(targetSymlink, Buffer.from('%PDF-test')));
     assert.equal(fs.readFileSync(victimFile, 'utf8'), 'ORIGINAL');
+    assert.throws(() => writeBufferSafelyNoFollow(brokenSymlink, Buffer.from('%PDF-test')));
+    assert.equal(fs.existsSync(path.join(outsideDir, 'future_evil.pdf')), false);
 
     // Windows drive-letter & UNC absolute paths blocked on all platforms
     assert.throws(() => resolveSafePdfOutputPath('C:\\Windows\\evil.pdf', tmpBase), /PATH_TRAVERSAL_BLOCKED/i);

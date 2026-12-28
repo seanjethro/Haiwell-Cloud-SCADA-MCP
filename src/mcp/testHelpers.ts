@@ -79,7 +79,12 @@ export async function withExtractedMcpbStdio<T>(
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   try {
     try {
-      execFileSync('unzip', ['-q', bundlePath, '-d', tmpDir], { stdio: 'pipe' });
+      if (process.platform === 'win32') {
+        // Windows ships bsdtar, which also extracts ZIP archives.
+        execFileSync('tar.exe', ['-xf', bundlePath, '-C', tmpDir], { stdio: 'pipe' });
+      } else {
+        execFileSync('unzip', ['-q', bundlePath, '-d', tmpDir], { stdio: 'pipe' });
+      }
     } catch {
       execFileSync('python3', ['-m', 'zipfile', '-e', bundlePath, tmpDir], { stdio: 'pipe' });
     }
@@ -105,17 +110,17 @@ export async function withExtractedMcpbStdio<T>(
           stdio: ['pipe', 'pipe', 'pipe'],
         });
         let settled = false;
+        let failure: Error | undefined;
         let buffer = '';
         let stderr = '';
         const stdoutLines: string[] = [];
         const finish = (err?: Error) => {
           if (settled) return;
           settled = true;
+          failure = err;
           clearTimeout(timer);
           child.stdin.end();
           child.kill('SIGTERM');
-          if (err) reject(err);
-          else resolve({ stdoutLines, stderr });
         };
         const timer = setTimeout(
           () => finish(new Error(`Standalone .mcpb stdio timed out. stderr=${stderr}`)),
@@ -141,10 +146,12 @@ export async function withExtractedMcpbStdio<T>(
           stderr += chunk.toString('utf8');
         });
         child.on('error', (err) => finish(err));
-        child.on('exit', (code) => {
-          if (!settled && !stopWhen(stdoutLines) && code && code !== 0) {
-            finish(new Error(`Standalone .mcpb CLI exited with ${code}: ${stderr}`));
-          }
+        // Wait until Windows releases the child's working directory before removing it.
+        child.once('close', (code) => {
+          clearTimeout(timer);
+          if (failure) reject(failure);
+          else if (!settled) reject(new Error(`Standalone .mcpb CLI exited with ${code}: ${stderr}`));
+          else resolve({ stdoutLines, stderr });
         });
         child.stdin.write(requests.map((r) => `${JSON.stringify(r)}\n`).join(''));
       });

@@ -359,11 +359,28 @@ export function resolveSafePdfOutputPath(outputPath: string, baseDirOverride?: s
  */
 export function writeBufferSafelyNoFollow(targetPath: string, buffer: Buffer): void {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  if (!fs.constants.O_NOFOLLOW) {
+    // Windows lacks O_NOFOLLOW. Replace the directory entry without opening the target for writing.
+    if (fs.lstatSync(targetPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error('PATH_TRAVERSAL_BLOCKED: Refusing to write a PDF through a symlink.');
+    }
+    const tempPath = path.join(path.dirname(targetPath), `.${crypto.randomUUID()}.tmp`);
+    const fd = fs.openSync(tempPath, 'wx', 0o600);
+    try {
+      try {
+        fs.writeFileSync(fd, buffer);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tempPath, targetPath);
+    } catch (err) {
+      fs.rmSync(tempPath, { force: true });
+      throw err;
+    }
+    return;
+  }
   const flags =
-    fs.constants.O_WRONLY |
-    fs.constants.O_CREAT |
-    fs.constants.O_TRUNC |
-    (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
   const fd = fs.openSync(targetPath, flags, 0o600);
   try {
     fs.writeFileSync(fd, buffer);
@@ -444,7 +461,9 @@ class DossierBuilder {
       if (!filePath) return false;
       try {
         const fontBytes = readCachedFontBuffer(filePath);
-        this.doc.registerFont(alias, fontBytes);
+        // PDFKit needs a face name for the two-font Microsoft YaHei collection on Windows.
+        const face = path.basename(filePath).toLowerCase() === 'msyh.ttc' ? 'MicrosoftYaHei' : undefined;
+        this.doc.registerFont(alias, fontBytes, face);
         return true;
       } catch {
         return false;
