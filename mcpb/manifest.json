@@ -3,14 +3,14 @@
   "name": "haiwell-cloud-scada-mcp",
   "display_name": "Haiwell Cloud SCADA Develop MCP",
   "version": "2.14.0",
-  "description": "Token-optimized dual-spec MCP (2026-07-28 & 2025-03-26) server for Haiwell Cloud SCADA Develop 3.50.x: live .hwdev sync, zero-error .hwExport XML compiler, RS-485 ClearData audit, inline HMI preview, and gated Modbus TCP loop-checks.",
+  "description": "MCP server for Haiwell Cloud SCADA Develop. Design HMI screens, check PLC tags and export .hwExport XML, SVG previews and PDF documentation.",
   "author": {
     "name": "Haiwell Cloud SCADA MCP Contributors",
-    "url": "https://github.com/YOUR_GITHUB_USERNAME/haiwell-cloud-scada-mcp"
+    "url": "https://github.com/seanjethro/haiwell-cloud-scada-develop-mcp"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/YOUR_GITHUB_USERNAME/haiwell-cloud-scada-mcp"
+    "url": "https://github.com/seanjethro/haiwell-cloud-scada-develop-mcp"
   },
   "license": "MIT",
   "server": {
@@ -41,7 +41,7 @@
     "live_plc_allowlist": {
       "type": "string",
       "title": "Live PLC IPv4 / CIDR Allowlist",
-      "description": "Comma-separated PLC IPs or subnets permitted for live Modbus TCP probes/writes (leave empty to stay offline-only).",
+      "description": "Comma-separated PLC IPs or subnets permitted for live Modbus TCP probes/writes (leave empty to deny live Modbus targets).",
       "default": "",
       "required": false
     },

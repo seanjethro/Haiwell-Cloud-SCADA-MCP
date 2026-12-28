@@ -2,11 +2,11 @@
  * Standalone executable CLI entrypoint for `haiwell-cloud-scada-mcp`.
  *
  * Usage:
- *   npx -y haiwell-cloud-scada-mcp                    # stdio MCP transport (default, gateway profile ~1K tokens)
- *   npx -y haiwell-cloud-scada-mcp --profile=all      # stdio MCP transport with all 76 tools exposed directly
- *   npx -y haiwell-cloud-scada-mcp --http --port 3000 # Streamable HTTP MCP + REST API server
- *   npx -y haiwell-cloud-scada-mcp --version
- *   npx -y haiwell-cloud-scada-mcp --help
+ *   node dist/cli.js                    # stdio MCP transport (default, gateway profile ~1K tokens)
+ *   node dist/cli.js --profile=all      # stdio MCP transport with all 76 tools exposed directly
+ *   node dist/cli.js --http --host 127.0.0.1 --port 3000 # Streamable HTTP MCP + REST API server
+ *   node dist/cli.js --version
+ *   node dist/cli.js --help
  */
 
 import 'dotenv/config';
@@ -97,7 +97,7 @@ export function formatCliHelp(): string {
     '',
     'USAGE:',
     '  haiwell-cloud-scada-mcp [options]',
-    '  npx -y haiwell-cloud-scada-mcp [options]',
+    '  node dist/cli.js [options]',
     '',
     'OPTIONS:',
     '  --stdio                       Run over MCP stdio transport (default for IDE/agent clients)',
@@ -116,9 +116,9 @@ export function formatCliHelp(): string {
     '  HAIWELL_INSTALL_DIR           Windows HaiwellScada3 install path for 32-bit .hwdev bridge',
     '',
     'EXAMPLES:',
-    '  npx -y haiwell-cloud-scada-mcp',
-    '  npx -y haiwell-cloud-scada-mcp --profile=core',
-    '  npx -y haiwell-cloud-scada-mcp --http --port 3000',
+    '  node dist/cli.js',
+    '  node dist/cli.js --profile=core',
+    '  node dist/cli.js --http --host 127.0.0.1 --port 3000',
   ].join('\n');
 }
 

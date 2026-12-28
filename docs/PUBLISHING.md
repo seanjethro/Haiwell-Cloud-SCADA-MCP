@@ -1,61 +1,52 @@
-# Publishing & Launch Checklist
+# Publishing checklist
 
-Follow these steps to publish `haiwell-cloud-scada-mcp` to npm, register it in the Official Model Context Protocol Registry, and list it across MCP directories.
+[Install from source](../README.md#run-the-demo) for development. This checklist is for maintainers preparing a release.
 
-## 1. Replace Your GitHub Username
+## 1. Check the repository and package identity
 
-Search and replace `YOUR_GITHUB_USERNAME` with your real GitHub handle in:
+- Confirm that `package.json`, `server.json` and `mcpb/manifest.json` point to [seanjethro/haiwell-cloud-scada-develop-mcp](https://github.com/seanjethro/haiwell-cloud-scada-develop-mcp).
+- Match `package.json` → `mcpName` to `server.json` → `name`. The current identifier is `io.github.seanjethro/haiwell-cloud-scada-mcp`.
+- Verify package ownership and the version in all manifests, both READMEs and both skills. Fork maintainers must use their own namespace.
 
-- `package.json` (`mcpName` and `repository.url`)
-- `server.json` (`name` and `repository.url`)
-- `mcpb/manifest.json` (`author.url` and `repository.url`)
-- `README.md` and `README.zh-CN.md` (`git clone` URL)
+## 2. Check a clean build
 
-> **Important:** `package.json` `"mcpName"` and `server.json` `"name"` must match character-for-character (for example: `io.github.alice/haiwell-cloud-scada-mcp`).
-
-## 2. Verify Clean Build & Tarball Contents
-
-```bash
+```sh
+npm install
 npm run lint
-npm run build
+npm run verify:guards
+npm run demo
+npm run build:mcpb
 npm test
 npm pack --dry-run
 ```
 
-Confirm `npm pack --dry-run` includes only `dist/`, `README.md`, `README.zh-CN.md`, `SKILL.md`, `skills/`, `mcpb/manifest.json`, `LICENSE`, `server.json`, and `docs/showcase/` (no `.env`, no `.hwdev` files, no `node_modules`).
+Inspect the SVG, XML and PDF in `demo-output/`. Check the tarball against the `files` allowlist in `package.json`. Exclude local settings, demo outputs, project files, credentials and dependencies.
 
 ## 3. Publish to npm
 
-```bash
+Only run the release steps from the intended account and reviewed commit.
+
+```sh
 npm login
 npm publish --access public
 ```
 
-Verify the standalone `npx` CLI works immediately:
+After publishing, check the package version and repository on npm, then verify the installed command in an empty directory before advertising it.
 
-```bash
+```sh
+npm view haiwell-cloud-scada-mcp version repository
 npx -y haiwell-cloud-scada-mcp --version
 ```
 
-## 4. Publish to the Official MCP Registry
+## 4. Publish to the MCP Registry
 
-Install and run the official [`mcp-publisher`](https://github.com/modelcontextprotocol/registry) CLI:
+Follow the [MCP Registry publisher instructions](https://github.com/modelcontextprotocol/registry) for the current CLI and schema. Authenticate with the GitHub account that owns the namespace and submit `server.json`.
 
-```bash
-# Authenticate with GitHub (must own YOUR_GITHUB_USERNAME)
+```sh
 mcp-publisher login github
-
-# Validate and submit server.json
 mcp-publisher publish
 ```
 
-## 5. GitHub Repository Polish & Directory Listings
+## 5. Check the public listing
 
-1. **GitHub Topics**: Add `mcp`, `mcp-server`, `model-context-protocol`, `haiwell`, `scada`, `hmi`, `plc`, `modbus`, `isa-101`, `industrial-automation`.
-2. **Directories**: Submit the repo / npm package to:
-   - `punkpeye/awesome-mcp-servers` (Industrial / IoT / Hardware category)
-   - Smithery (`smithery.ai`)
-   - Glama (`glama.ai/mcp/servers`)
-3. **Community Reach**:
-   - English: `r/PLC`, `r/SCADA`, `r/LocalLLaMA`, Hacker News (`Show HN`) — lead with the rendered HMI SVGs, RS-485 `CDevice::ClearData()` field lesson, and 97.4% token benchmark.
-   - Chinese: 掘金、CSDN、知乎工控专栏、V2EX、海为官方论坛 — link directly to `README.zh-CN.md` and the 60-second `npx` setup.
+Verify both README languages, repository topics, CI status, package links and client setup. For directory submissions, link to the [HMI gallery](../README.md#hmi-gallery) and the [offline example](../examples/chiller.mjs). Include the exact measurement scope when citing the [tool list benchmark](./TOOLS.md#tool-profiles-and-context-size).

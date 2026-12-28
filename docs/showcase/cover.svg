@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1320" height="420" viewBox="0 0 1320 420" role="img" aria-labelledby="title desc">
+  <title id="title">Haiwell SCADA MCP Server</title>
+  <desc id="desc">Illustration of the demo chilled water loop with a pump, two vessels and the sample supply and return temperatures.</desc>
+  <defs>
+    <radialGradient id="light" cx=".76" cy=".46" r=".67">
+      <stop stop-color="#10444b"/><stop offset=".58" stop-color="#09212e"/><stop offset="1" stop-color="#06141f"/>
+    </radialGradient>
+    <linearGradient id="vessel">
+      <stop stop-color="#0d454e"/><stop offset=".24" stop-color="#267985"/><stop offset=".4" stop-color="#1b606a"/>
+      <stop offset=".8" stop-color="#0a343f"/><stop offset="1" stop-color="#0c2736"/>
+    </linearGradient>
+    <linearGradient id="lid" x2="1" y2=".4">
+      <stop stop-color="#53c6c4"/><stop offset="1" stop-color="#174655"/>
+    </linearGradient>
+    <linearGradient id="floor" x1="0" x2="0" y1="0" y2="1">
+      <stop stop-color="#16505c"/><stop offset="1" stop-color="#0b2e3b"/>
+    </linearGradient>
+    <pattern id="grid" width="88" height="44" patternUnits="userSpaceOnUse">
+      <path d="M0 0 88 44M0 44 88 0" stroke="#569da1" stroke-width="1" opacity=".25"/>
+    </pattern>
+    <linearGradient id="fade"><stop stop-color="black" offset=".36"/><stop stop-color="white" offset=".77"/></linearGradient>
+    <mask id="right"><rect width="1320" height="420" fill="url(#fade)"/></mask>
+    <g id="tank" stroke="#81ddd6" stroke-width="1.6" stroke-linejoin="round">
+      <path d="M-49 1v127q0 10 10 15v-15M49 1v127q0 10-10 15v-15M-5 124v29h11v-29" fill="#195360"/>
+      <path d="M-57 0v111a57 27 0 0 0 114 0V0Z" fill="url(#vessel)"/>
+      <path d="M-57 101a57 27 0 0 0 114 0M-57 95a57 27 0 0 0 114 0M-57 14a57 27 0 0 0 114 0" fill="none" stroke-opacity=".68"/>
+      <path d="M-36 34v72m6-70v73" stroke="#8df9ef" opacity=".65"/>
+      <ellipse rx="57" ry="27" fill="url(#lid)"/>
+      <ellipse rx="49" ry="21" fill="none" stroke="#0f414e"/>
+      <path d="M-21 0v-10h42V0a21 10 0 0 1-42 0" fill="url(#vessel)"/>
+      <ellipse cy="-10" rx="21" ry="10" fill="url(#lid)"/>
+      <rect x="6" y="54" width="12" height="50" rx="4" fill="#072834"/>
+      <path d="M12 99V72" stroke="#72fbd7" stroke-width="5"/>
+      <path d="M25 55h7m-7 9h4m-4 9h7m-7 9h4m-4 9h7" fill="none"/>
+    </g>
+    <g id="collar" stroke="#78d6d5" stroke-width="1.7" fill="#13515f">
+      <path d="M-6-14 5-9q12 8 1 23L-5 9q-11-7-1-23Z"/>
+      <path d="M3-10q-9 13 0 21" fill="none"/>
+    </g>
+    <g id="pump" stroke="#94efe2" stroke-width="1.7" stroke-linejoin="round">
+      <path d="m-38 19 94-47 56 28-94 47-56-27v10l56 28 94-47V0" fill="#103d48"/>
+      <path d="M-5-28 63-62c24-10 56 44 31 57L26 29Z" fill="#1c6973"/>
+      <path d="M8-27 70-58M17-22l62-31M24-15l62-31M29-7l62-31M31 2l62-31M32 11l62-31" stroke="#64b9bb" stroke-width="3"/>
+      <path d="M47-52c23-10 54 45 31 56" fill="none" stroke="#123845" stroke-width="5"/>
+      <path d="m16-43 25-13 18 9v15L35-20 16-30Z" fill="#0c3342"/>
+      <path d="m16-43 19 10 24-14M35-33v13" fill="#268892"/>
+      <ellipse rx="29" ry="39" transform="rotate(-30)" fill="url(#lid)"/>
+      <ellipse rx="22" ry="31" transform="rotate(-30)" fill="#09404b"/>
+      <ellipse rx="14" ry="20" transform="rotate(-30)" fill="#229398"/>
+    </g>
+    <path id="return" d="M856 146v-18q0-14 14-21l89-44q13-6 26 0l59 30q14 7 14 21v12"/>
+    <path id="supply" d="M856 249v3q0 11 12 17l45 22q14 7 28 0l18-9"/>
+    <path id="loop" d="m1050 235 51 26q13 7 26 0l40-20q14-7 14-20v-33q0-12-14-19l-59-30"/>
+  </defs>
+  <rect width="1320" height="420" fill="url(#light)"/>
+  <rect width="1320" height="420" fill="url(#grid)" mask="url(#right)"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <g transform="translate(64 69)" fill="none" stroke="#66f4ca" stroke-width="6" stroke-linejoin="round">
+      <path d="M0 0h13v-14h15v28h15V0h13"/>
+    </g>
+    <text x="139" y="76" fill="#a6cbd1" font-size="19" font-weight="bold" letter-spacing="3.8">INDUSTRIAL AUTOMATION</text>
+    <g font-size="82" font-weight="bold" letter-spacing="-3">
+      <text x="59" y="181" fill="#f3fafc">Haiwell SCADA</text>
+      <text x="59" y="268" fill="#66f4ca">MCP Server</text>
+    </g>
+    <g font-family="Consolas, 'Liberation Mono', monospace" font-size="23" fill="#d0e6ec">
+      <text x="65" y="352">SVG<tspan fill="#61a5af">  /  </tspan>.hwExport<tspan fill="#61a5af">  /  </tspan>PDF</text>
+    </g>
+  </g>
+  <g stroke="#488e98" stroke-width="1.6" stroke-linejoin="round">
+    <path d="m718 251 266-133 278 139v13l-266 133-278-139Z" fill="#072330"/>
+    <path d="m718 251 266-133 278 139-266 133Z" fill="url(#floor)"/>
+    <path d="m740 251 244-122 256 128-244 122Z" stroke-dasharray="7 7" fill="none"/>
+    <path d="M996 390v13"/>
+  </g>
+  <use xlink:href="#tank" x="1058" y="119"/>
+  <use xlink:href="#tank" x="856" y="143"/>
+  <g fill="none" stroke-linejoin="round">
+    <use xlink:href="#return" stroke="#0a2431" stroke-width="24"/>
+    <use xlink:href="#return" stroke="#ed8735" stroke-width="17"/>
+    <use xlink:href="#return" stroke="#ffd186" stroke-width="5" transform="translate(-2 -4)"/>
+    <use xlink:href="#loop" stroke="#071e2e" stroke-width="25"/>
+    <use xlink:href="#loop" stroke="#1ab59f" stroke-width="18"/>
+    <use xlink:href="#loop" stroke="#85f5d2" stroke-width="5" transform="translate(-2 -4)"/>
+  </g>
+  <use xlink:href="#collar" x="1019" y="81"/>
+  <use xlink:href="#collar" transform="translate(910 87) scale(-1 1)"/>
+  <use xlink:href="#collar" x="1141" y="156"/>
+  <use xlink:href="#pump" x="959" y="282"/>
+  <g fill="none" stroke-linejoin="round">
+    <use xlink:href="#supply" stroke="#062936" stroke-width="25"/>
+    <use xlink:href="#supply" stroke="#16aa99" stroke-width="18"/>
+    <use xlink:href="#supply" stroke="#85f5d2" stroke-width="5" transform="translate(-2 -4)"/>
+  </g>
+  <use xlink:href="#collar" x="891" y="280"/>
+  <g font-family="Consolas, 'Liberation Mono', monospace">
+    <g fill="#ffbd74">
+      <path d="M1110 65h-35l-27 27" fill="none" stroke="#ffbd74" stroke-width="2"/>
+      <circle cx="1048" cy="92" r="5"/>
+      <text x="1126" y="56" font-size="19" letter-spacing="3">RETURN</text>
+      <text x="1124" y="90" font-weight="bold" font-size="32">12.1 °C</text>
+    </g>
+    <g fill="#76fbd8">
+      <path d="M831 332h62l36-36" fill="none" stroke="#76fbd8" stroke-width="2"/>
+      <circle cx="929" cy="296" r="5"/>
+      <text x="701" y="324" font-size="19" letter-spacing="3">SUPPLY</text>
+      <text x="699" y="358" font-weight="bold" font-size="32">7.4 °C</text>
+    </g>
+  </g>
+</svg>

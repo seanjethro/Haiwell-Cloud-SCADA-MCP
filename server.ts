@@ -328,7 +328,7 @@ export function createApp(
       transports: {
         streamableHttp: `POST ${baseUrl}/mcp`,
         scopedProfiles: `POST ${baseUrl}/mcp?profile=gateway|core|hmi|plc|iiot|all`,
-        stdio: 'npx -y haiwell-cloud-scada-mcp',
+        stdio: 'node dist/cli.js',
       },
       endpoints: {
         mcp: `${baseUrl}/mcp`,
@@ -631,7 +631,7 @@ export function createApp(
         mcpEndpoint: `${baseUrl}/mcp`,
         rpcEndpoint: `${baseUrl}/api/rpc`,
         artifactsEndpoint: `${baseUrl}/api/artifacts`,
-        stdioCommand: 'npx -y haiwell-cloud-scada-mcp',
+        stdioCommand: 'node dist/cli.js',
         transports: ['streamable-http', 'stdio'],
       },
       capabilities: HAIWELL_CAPABILITY_MATRIX,

@@ -4,7 +4,7 @@ version: 2.14.0
 description: Dual-spec Model Context Protocol (MCP 2026-07-28 & 2025-03-26) server (v2.14.0) for Haiwell Cloud SCADA Develop. Exposes 76 strictly validated tools across 15 domains with inline HMI MCP App preview, vector PDF engineering documentation export, stateless MRTR elicitation, and .mcpb desktop packaging.
 transports:
   - streamable-http: POST http://localhost:3000/mcp
-  - stdio: npx -y haiwell-cloud-scada-mcp
+  - stdio: node dist/cli.js
 ---
 
 # Haiwell Cloud SCADA Develop — Headless MCP Agent Skill (v2.14.0)
@@ -14,7 +14,7 @@ transports:
 ## Endpoints (Headless — Zero UI)
 - `GET /` — Machine-readable JSON server discovery (includes `executionModes` breakdown: 11 `LIVE_HARDWARE`, 23 `FILE_COMPILER`, 42 `OFFLINE_WORKSPACE` and `supportedMcpVersions: ["2026-07-28", "2025-03-26"]`)
 - `POST /mcp` — Dual-spec MCP `2026-07-28` (`server/discover`, per-request `_meta`, `resultType`, MRTR elicitation) & `2025-03-26` Streamable HTTP (defaults to ultra-cheap `profile=gateway` with 3 meta-tools ~1K tokens; supports `?profile=gateway|core|hmi|plc|iiot|all`)
-- `npx -y haiwell-cloud-scada-mcp` (or `.mcpb` one-click bundle via `npm run build:mcpb`) — Local stdio MCP subprocess transport (`--http` starts Streamable HTTP; strict `stderr`-only logging)
+- `node dist/cli.js` (or `.mcpb` bundle via `npm run build:mcpb`) — Local stdio MCP subprocess transport (`--http --host 127.0.0.1` starts Streamable HTTP; strict `stderr`-only logging)
 - `ui://haiwell/hmi-preview` — Sandboxed inline MCP App HTML viewer for interactive HMI SVG zoom and PLC tag inspection
 - `POST /api/rpc` — Direct single or sequential batch tool invocation (supports `?profile=gateway|core|hmi|plc|iiot|all`)
 - `GET /api/projects/:projectId/documentation.pdf` — Direct binary `application/pdf` engineering dossier download (vector HMI diagrams, network topology, full variable book, PLC logic, alarms, safety audit; EN/ZH/bilingual)

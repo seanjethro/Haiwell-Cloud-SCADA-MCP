@@ -39,6 +39,9 @@ jobs:
       - name: Build CLI, server, and .mcpb bundles
         run: npm run build:mcpb
 
+      - name: Run the offline README demo over stdio
+        run: node examples/chiller.mjs
+
       - name: Run full test suite
         run: npm test
 

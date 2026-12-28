@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.YOUR_GITHUB_USERNAME/haiwell-cloud-scada-mcp",
-  "description": "Token-optimized dual-spec MCP (2026-07-28 & 2025-03-26) server for Haiwell Cloud SCADA Develop 3.50.x (.hwdev, .hwExport, ISA-101 HMI preview, IEC 61131-3, live Modbus TCP).",
+  "name": "io.github.seanjethro/haiwell-cloud-scada-mcp",
+  "description": "MCP server for Haiwell Cloud SCADA Develop. Design HMI screens, check PLC tags and export .hwExport XML, SVG previews and PDF documentation.",
   "repository": {
-    "url": "https://github.com/YOUR_GITHUB_USERNAME/haiwell-cloud-scada-mcp",
+    "url": "https://github.com/seanjethro/haiwell-cloud-scada-develop-mcp",
     "source": "github"
   },
   "version": "2.14.0",
