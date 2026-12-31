@@ -122,6 +122,9 @@ See the [tool guide](./docs/TOOLS.md) for examples, tool profiles and local HTTP
 
 ## Before connecting equipment
 
+> [!WARNING]
+> **On isolated networks, block outbound internet access at the firewall.** A [user running Haiwell Cloud SCADA 3.50.1.19](https://github.com/seanjethro/Haiwell-Cloud-SCADA-MCP/issues/1) reported that the Windows runtime (`Scada.CloudRuntime`) tried to upload a project thumbnail even with `CloudSwitch: false`. The MCP server’s PLC allowlist cannot restrict that separate process. [Check isolation before commissioning](https://github.com/seanjethro/Haiwell-Cloud-SCADA-MCP/blob/main/skills/haiwell-scada/references/live-commissioning-and-safety.md#runtime-network-isolation).
+
 The demo runs in memory. The server also includes `LIVE_HARDWARE` tools for Windows desktop automation and Modbus TCP. Profiles change the visible tool list. They do not enforce access control. Review tool calls, keep backups of `.hwdev` projects and leave `HAIWELL_LIVE_PLC_ALLOWLIST` empty for offline work.
 
 **An offline check cannot certify a machine or a PLC download.** Review exports in a separate project and validate on a test bench before commissioning. [Read the operating limits](./docs/TOOLS.md#operating-limits).

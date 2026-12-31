@@ -122,6 +122,9 @@ claude mcp add --transport stdio haiwell -- node "$PWD/dist/cli.js"
 
 ## 连接设备之前
 
+> [!WARNING]
+> **在隔离网络中，请通过防火墙阻止设备访问互联网。** 据[用户反馈](https://github.com/seanjethro/Haiwell-Cloud-SCADA-MCP/issues/1)，即使工程设为 `CloudSwitch: false`，海为云组态 3.50.1.19 的 Windows 运行程序（`Scada.CloudRuntime`）仍尝试对外连接并上传工程缩略图。MCP 服务器的 PLC 白名单无法限制这一独立进程。[调试前请检查网络隔离措施](https://github.com/seanjethro/Haiwell-Cloud-SCADA-MCP/blob/main/skills/haiwell-scada/references/live-commissioning-and-safety.md#runtime-network-isolation)。
+
 示例工程在内存中运行。服务器还包含 `LIVE_HARDWARE` 类工具，可操作 Windows 桌面软件或通过 Modbus TCP 访问 PLC。工具分组只影响工具列表，不能用来限制权限。请逐项审查工具调用，备份 `.hwdev` 工程，离线操作时将 `HAIWELL_LIVE_PLC_ALLOWLIST` 留空。
 
 **离线检查无法证明设备可以安全运行或程序可以直接下载到 PLC。** 请先用工程副本检查导出结果，再在试验台上验证。[查看操作限制](./docs/TOOLS.md#operating-limits)。
