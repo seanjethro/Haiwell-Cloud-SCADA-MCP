@@ -54,8 +54,6 @@ test('simulated E-stop forces numeric Modbus coils off like typed coils', async 
     { name: 'Typed', address: 'COIL:2', dataType: 'BOOL' },
     { name: 'Flag', address: '40001.1', dataType: 'BOOL' },
   ]);
-  project.devices.push({ ...project.devices[0], id: 'mqtt', protocol: 'MQTT_CLIENT' });
-  project.tags.Topic = { ...project.tags.FiveDigit, name: 'Topic', deviceId: 'mqtt', currentValue: true };
   const { finalTags, trace } = runSimulationSteps(project, {
     injectTagValues: { EStop_OK: false, FiveDigit: true, SixDigit: true, Typed: true, Flag: true },
   });
@@ -64,5 +62,23 @@ test('simulated E-stop forces numeric Modbus coils off like typed coils', async 
   assert.equal(finalTags.FiveDigit, false);
   assert.equal(finalTags.SixDigit, false);
   assert.equal(finalTags.Flag, true);
-  assert.equal(finalTags.Topic, true);
+});
+
+test('simulated E-stop respects symbolic device addresses and explicit interlocks', () => {
+  const project = new HaiwellProjectStore().getProject();
+  project.devices.push({ ...project.devices[0], id: 'mqtt', protocol: 'MQTT_CLIENT' });
+  const topics = ['00001', '0X1', 'Q1', 'Y1', 'COIL:2', '0X1/status'];
+  for (const [index, address] of topics.entries()) {
+    const name = `Topic${index}`;
+    project.tags[name] = {
+      ...project.tags.Pump1_Run_Cmd, name, address, deviceId: 'mqtt',
+      safetyClass: 'SIL0', requiresInterlock: false, currentValue: true,
+    };
+  }
+  project.tags.Interlocked = {
+    ...project.tags.Topic0, name: 'Interlocked', address: 'pump/run', requiresInterlock: true,
+  };
+  const { finalTags } = runSimulationSteps(project, { injectTagValues: { EStop_OK: false } });
+  assert.equal(finalTags.Interlocked, false);
+  assert.deepEqual(topics.map((_, index) => finalTags[`Topic${index}`]), topics.map(() => true));
 });
