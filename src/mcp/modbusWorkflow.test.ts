@@ -54,6 +54,8 @@ test('simulated E-stop forces numeric Modbus coils off like typed coils', async 
     { name: 'Typed', address: 'COIL:2', dataType: 'BOOL' },
     { name: 'Flag', address: '40001.1', dataType: 'BOOL' },
   ]);
+  project.devices.push({ ...project.devices[0], id: 'mqtt', protocol: 'MQTT_CLIENT' });
+  project.tags.Topic = { ...project.tags.FiveDigit, name: 'Topic', deviceId: 'mqtt', currentValue: true };
   const { finalTags, trace } = runSimulationSteps(project, {
     injectTagValues: { EStop_OK: false, FiveDigit: true, SixDigit: true, Typed: true, Flag: true },
   });
@@ -62,4 +64,5 @@ test('simulated E-stop forces numeric Modbus coils off like typed coils', async 
   assert.equal(finalTags.FiveDigit, false);
   assert.equal(finalTags.SixDigit, false);
   assert.equal(finalTags.Flag, true);
+  assert.equal(finalTags.Topic, true);
 });
