@@ -910,6 +910,17 @@ test('Audit #10e: PLC mixed Modbus coils, bit-in-word/byte overlaps, multi-word 
   assert.ok(auditOverflow.findings.some((f) => f.code === 'AUD-TAG-BAD-ADDR' && f.target === 'Manual_Overflow'));
 });
 
+test('S7 addresses must fit their full byte width within the address space', () => {
+  for (const protocol of ['SIEMENS_S7_1200', 'SIEMENS_S7_1500'] as const) {
+    for (const address of ['DB1.DBD65532', 'MW65534', 'QB65535', 'I65535.7']) {
+      assert.equal(validatePlcAddress(protocol, address).valid, true, address);
+    }
+    for (const address of ['DB1.DBD65533', 'DB1.DBW65535', 'MW65535', 'QD65533']) {
+      assert.equal(validatePlcAddress(protocol, address).valid, false, address);
+    }
+  }
+});
+
 test('Audit #11: Phase 1-6 regressions (6-digit Modicon, SSRF %zone, scriptAnalyzer bypasses, simulation delays/persistState, 3.50.1.19 UIA & resources)', async () => {
   // 1. 6-digit Modicon, addressOffset BASE_1, HR:10.3, OPC UA & MQTT addressing
   const hwReg = parseHaiwellRegister('V100.12');
