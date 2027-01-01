@@ -81,7 +81,7 @@ export function buildProjectExportBundle(project: HaiwellProject) {
     const bitSuffixMatch = /\.(\d+)$/.exec(rawAddr);
     if (t.modbusOffset0Based !== undefined) {
       // Preserve bit-slice suffix on word registers (e.g., V200.3 -> "200.3")
-      if (bitSuffixMatch && t.dataType === 'BOOL' && /^(?:V|TV|CV|SV|4X|3X|HR:|IR:|D|DM|MW|QW)/i.test(rawAddr)) {
+      if (bitSuffixMatch && t.dataType === 'BOOL') {
         return `${t.modbusOffset0Based}.${bitSuffixMatch[1]}`;
       }
       return String(t.modbusOffset0Based);

@@ -398,6 +398,8 @@ test('M2: Real Modbus TCP live probe, 4-mode endianness matrix, loop-check word-
 
   // Store INT16 1450 at HR 20 (40021)
   state.holdingRegisters[20] = 1450;
+  state.holdingRegisters[21] = 8;
+  state.inputRegisters[21] = 8;
 
   const plc = await startMockModbusPlc(state);
   const prevAllow = process.env.HAIWELL_LIVE_PLC_ALLOWLIST;
@@ -438,7 +440,7 @@ test('M2: Real Modbus TCP live probe, 4-mode endianness matrix, loop-check word-
     assert.ok(Math.abs(regData.decodedValue - 7.5) < 1e-4);
     assert.ok(Math.abs((regData.endiannessMatrix.float32.CDAB ?? 0) - 7.5) < 1e-4);
 
-    // 3. Create bench project with 3 Modbus tags (1 matching CDAB FLOAT32, 1 word-swapped FLOAT32, 1 INT16)
+    // 3. Create a bench project with word and bit-sliced tags.
     const createRes = await invokeHaiwellTool(
       'haiwell_project_create',
       { id: 'prj_bench_plc', name: 'Bench PLC Verification', targetHardware: 'CLOUD_HMI_C10' },
@@ -497,6 +499,9 @@ test('M2: Real Modbus TCP live probe, 4-mode endianness matrix, loop-check word-
             safeMin: 0,
             safeMax: 3000,
           },
+          { name: 'ReadyBit', deviceId: devId, dataType: 'BOOL', address: '40022.3', access: 'RO' },
+          { name: 'FaultBit', deviceId: devId, dataType: 'BOOL', address: '40022.0', access: 'RO' },
+          { name: 'InputBit', deviceId: devId, dataType: 'BOOL', address: '30022.1', access: 'RO' },
         ],
       },
       store
@@ -514,7 +519,10 @@ test('M2: Real Modbus TCP live probe, 4-mode endianness matrix, loop-check word-
       summary: { totalChecked: number; passed: number; warned: number; failed: number };
       results: Array<{ tagName: string; status: string; suggestedByteOrder?: string; scaledEngineeringValue?: number }>;
     };
-    assert.equal(loopReport.summary.totalChecked, 3);
+    assert.equal(loopReport.summary.totalChecked, 6);
+    assert.equal(loopReport.results.find(r => r.tagName === 'ReadyBit')?.scaledEngineeringValue, 1);
+    assert.equal(loopReport.results.find(r => r.tagName === 'FaultBit')?.scaledEngineeringValue, 0);
+    assert.equal(loopReport.results.find(r => r.tagName === 'InputBit')?.scaledEngineeringValue, 0);
     assert.equal(loopReport.summary.failed, 0);
     const tempRow = loopReport.results.find((r) => r.tagName === 'Supply_Temp_C');
     const pressRow = loopReport.results.find((r) => r.tagName === 'Header_Pressure_PSI');

@@ -225,10 +225,12 @@ function validateS7ByteOffset(
   protocol: PlcDriverProtocol,
   rawAddress: string,
   byteOffset: number,
+  byteWidth = 1,
   label = 'Siemens S7 byte offset'
 ): InvalidPlcAddress | null {
-  if (byteOffset < 0 || byteOffset > 65535) {
-    return invalidAddr(protocol, rawAddress, `${label} ${byteOffset} out of range (0..65535).`, 'Use byte offset 0..65535.');
+  const maxOffset = 65536 - byteWidth;
+  if (byteOffset < 0 || byteOffset > maxOffset) {
+    return invalidAddr(protocol, rawAddress, `${label} ${byteOffset} out of range (0..${maxOffset}).`, `Use byte offset 0..${maxOffset}.`);
   }
   return null;
 }
@@ -373,7 +375,7 @@ export function validatePlcAddress(
         protocol,
         area: areaKey,
         offset: idx,
-        normalized: bitCheck.bit !== undefined ? `${prefixArea}${idx}.${bitCheck.bit}` : `${prefixArea}${idx}`,
+        normalized: bitCheck.bit !== undefined ? `${prefixArea}${rawIdx}.${bitCheck.bit}` : `${prefixArea}${rawIdx}`,
         bit: bitCheck.bit,
         readOnly: prefixArea === '1X' || prefixArea === '3X',
         isBitArea: isCoilOrDi,
@@ -499,10 +501,10 @@ export function validatePlcAddress(
       const isBit = upper.includes('.DBX');
       const sizeChar = dbMatch[5];
       const byteOffset = Number.parseInt(dbMatch[3] ?? dbMatch[6], 10);
-      const offsetErr = validateS7ByteOffset(protocol, rawAddress, byteOffset, 'Siemens S7 DB byte offset');
+      const byteWidth = sizeChar === 'D' ? 4 : sizeChar === 'W' ? 2 : 1;
+      const offsetErr = validateS7ByteOffset(protocol, rawAddress, byteOffset, byteWidth, 'Siemens S7 DB byte offset');
       if (offsetErr) return offsetErr;
       const bitNum = dbMatch[4] !== undefined ? Number.parseInt(dbMatch[4], 10) : undefined;
-      const byteWidth = sizeChar === 'D' ? 4 : sizeChar === 'W' ? 2 : 1;
       const space = `S7_DB${dbNum}_B`;
       return {
         valid: true,
@@ -543,9 +545,9 @@ export function validatePlcAddress(
       const area = ioWordMatch[1];
       const size = ioWordMatch[2];
       const byteIdx = Number.parseInt(ioWordMatch[3], 10);
-      const offsetErr = validateS7ByteOffset(protocol, rawAddress, byteIdx);
-      if (offsetErr) return offsetErr;
       const byteWidth = size === 'D' ? 4 : size === 'W' ? 2 : 1;
+      const offsetErr = validateS7ByteOffset(protocol, rawAddress, byteIdx, byteWidth);
+      if (offsetErr) return offsetErr;
       return {
         valid: true,
         protocol,
