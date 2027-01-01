@@ -375,7 +375,7 @@ export function validatePlcAddress(
         protocol,
         area: areaKey,
         offset: idx,
-        normalized: bitCheck.bit !== undefined ? `${prefixArea}${idx}.${bitCheck.bit}` : `${prefixArea}${idx}`,
+        normalized: bitCheck.bit !== undefined ? `${prefixArea}${rawIdx}.${bitCheck.bit}` : `${prefixArea}${rawIdx}`,
         bit: bitCheck.bit,
         readOnly: prefixArea === '1X' || prefixArea === '3X',
         isBitArea: isCoilOrDi,

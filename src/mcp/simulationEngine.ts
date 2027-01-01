@@ -8,7 +8,7 @@
  */
 
 import vm from 'node:vm';
-import { applyLinearScaling } from './plcAddressing';
+import { applyLinearScaling, validatePlcAddress } from './plcAddressing';
 import { transpileStToHaiwellJs } from './iec61131';
 import { validateHaiwellScript } from './scriptAnalyzer';
 import { getOwnTag, hasOwnTag } from './tools/shared';
@@ -702,6 +702,15 @@ export function runSimulationSteps(project: HaiwellProject, input: SimulationSte
     tagsSnapshot: Record<string, number | boolean | string>;
   }[] = [];
 
+  const isOutputAddress = (tag: TagDefinition): boolean => {
+    const address = (tag.address ?? '').trim();
+    if (!/^0\d{4,5}$/.test(address)) return /^(?:0X|COIL:|Y\d|Q\d|%Q)/i.test(address);
+    const device = project.devices.find(d => d.id === tag.deviceId);
+    if (!device) return false;
+    const parsed = validatePlcAddress(device.protocol, address);
+    return parsed.valid && parsed.modbusArea === 'COIL';
+  };
+
   const enforceEStop = (outputsForcedSafe: string[]): boolean => {
     const eStopTag = resolveEStopTag(project, input.eStopTagName);
     const tripped = Boolean(
@@ -716,9 +725,7 @@ export function runSimulationSteps(project: HaiwellProject, input: SimulationSte
           tag.safetyClass === 'SIL1' ||
           tag.safetyClass === 'SIL2' ||
           tag.safetyClass === 'SIL3' ||
-          (tag.scope === 'PLC' &&
-            tag.dataType === 'BOOL' &&
-            /^(?:0X|COIL:|Y\d|Q\d|%Q)/i.test((tag.address ?? '').trim()));
+          (tag.scope === 'PLC' && tag.dataType === 'BOOL' && isOutputAddress(tag));
         if (isSafetyOutput) {
           const safeVal =
             tag.dataType === 'BOOL' ? false : tag.dataType === 'STRING' ? '' : (tag.safeMin ?? 0);
