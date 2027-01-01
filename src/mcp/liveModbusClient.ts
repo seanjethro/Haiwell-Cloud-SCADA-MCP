@@ -529,6 +529,7 @@ export function decodeRegistersForTagType(
 function inferModbusFunctionCodeForTag(tag: TagDefinition, device?: DeviceConfig): {
   fc: 1 | 2 | 3 | 4;
   offset0: number;
+  bitOffset?: number;
 } | null {
   if (!tag.address) return null;
   const protocol = device?.protocol ?? 'MODBUS_TCP';
@@ -538,8 +539,13 @@ function inferModbusFunctionCodeForTag(tag: TagDefinition, device?: DeviceConfig
 
   if (validated.modbusArea === 'COIL') return { fc: 1, offset0: validated.modbusOffset0Based };
   if (validated.modbusArea === 'DI') return { fc: 2, offset0: validated.modbusOffset0Based };
-  if (validated.modbusArea === 'IR') return { fc: 4, offset0: validated.modbusOffset0Based };
-  if (validated.modbusArea === 'HR') return { fc: 3, offset0: validated.modbusOffset0Based };
+  if (validated.modbusArea === 'IR' || validated.modbusArea === 'HR') {
+    return {
+      fc: validated.modbusArea === 'IR' ? 4 : 3,
+      offset0: validated.modbusOffset0Based,
+      bitOffset: validated.enclosingWordSlot?.bitOffset,
+    };
+  }
 
   const upper = tag.address.trim().toUpperCase();
   if (/^(?:0X|COIL:|Y\d|M\d|S\d|T\d|C\d)/.test(upper) || (validated.kind === 'BIT' && /^(?:0|COIL)/.test(upper))) {
@@ -662,7 +668,9 @@ export async function runProjectModbusLoopCheck(
         const res = await readModbusRegisters(reqOpts, mapped.fc, mapped.offset0, qty);
         latencySum += res.latencyMs;
         latencyCount++;
-        const decoded = decodeRegistersForTagType(res.registers, tag.dataType, byteOrder);
+        const decoded = mapped.bitOffset === undefined
+          ? decodeRegistersForTagType(res.registers, tag.dataType, byteOrder)
+          : (res.registers[0] >>> mapped.bitOffset) & 1;
         const scaled =
           typeof decoded === 'number' && tag.scaling
             ? applyLinearScaling(decoded, tag.scaling)
