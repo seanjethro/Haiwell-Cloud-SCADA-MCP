@@ -704,8 +704,11 @@ export function runSimulationSteps(project: HaiwellProject, input: SimulationSte
 
   const isOutputAddress = (tag: TagDefinition): boolean => {
     const address = (tag.address ?? '').trim();
-    if (!/^0\d{4,5}$/.test(address)) return /^(?:0X|COIL:|Y\d|Q\d|%Q)/i.test(address);
     const device = project.devices.find(d => d.id === tag.deviceId);
+    if (device?.protocol === 'MQTT_CLIENT' || device?.protocol === 'ALLEN_BRADLEY_EIP' || device?.protocol === 'OPC_UA_CLIENT') {
+      return false;
+    }
+    if (!/^0\d{4,5}$/.test(address)) return /^(?:0X|COIL:|Y\d|Q\d|%Q)/i.test(address);
     if (!device) return false;
     const parsed = validatePlcAddress(device.protocol, address);
     return parsed.valid && parsed.modbusArea === 'COIL';
